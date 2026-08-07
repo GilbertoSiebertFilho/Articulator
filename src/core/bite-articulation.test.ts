@@ -27,7 +27,17 @@ import { describe, expect, it } from 'vitest'
 import { parseSTL } from './stl'
 import { GeomEngine } from './geom-engine'
 import { diagnoseArticulation, judgeBiteFit } from './articulation'
-import { IDENTITY4, invertRigid, mat4Multiply, rotationAngleDeg, type Mat4 } from './linalg'
+import { DEFAULT_MOUNTING, mountMaxilla } from './mounting'
+import { DEFAULT_PARAMS, solvePose, type CaseGeometry } from './articulator'
+import {
+  IDENTITY4,
+  applyMat4,
+  invertRigid,
+  mat4Multiply,
+  rotationAngleDeg,
+  type Mat4,
+  type Vec3,
+} from './linalg'
 
 const DIR = resolve(process.cwd(), 'samples')
 const FILES = {
@@ -41,6 +51,41 @@ const load = (name: string) => {
   const buf = readFileSync(resolve(DIR, name))
   return parseSTL(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)
     .positions
+}
+
+/**
+ * Vertice mais alto (`max`) ou mais baixo (`min`) dentro de uma janela XY —
+ * uma cuspide ou borda incisal, se a janela cair sobre um dente.
+ */
+function extremeIn(
+  positions: Float32Array,
+  xr: [number, number],
+  yr: [number, number],
+  modo: 'min' | 'max',
+): Vec3 {
+  let best: Vec3 | null = null
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i]
+    const y = positions[i + 1]
+    const z = positions[i + 2]
+    if (x < xr[0] || x > xr[1] || y < yr[0] || y > yr[1]) continue
+    if (!best || (modo === 'min' ? z < best[2] : z > best[2])) best = [x, y, z]
+  }
+  if (!best) throw new Error('janela sem vertices — os STLs nao sao os esperados')
+  return best
+}
+
+/** Indice do vertice exatamente igual a `alvo`, ou -1. */
+function indexOfVertex(positions: Float32Array, alvo: Vec3): number {
+  for (let i = 0; i < positions.length / 3; i++) {
+    if (
+      positions[i * 3] === alvo[0] &&
+      positions[i * 3 + 1] === alvo[1] &&
+      positions[i * 3 + 2] === alvo[2]
+    )
+      return i
+  }
+  return -1
 }
 
 /** Quanto uma matriz gira, em graus. */
@@ -117,4 +162,167 @@ describe.skipIf(!available)('caso C: arcadas que chegam no referencial do scanne
     // relacao com folga de decimos de milimetro, quase nada penetra de fato.
     expect(depois.penetrating / depois.matched).toBeLessThan(0.15)
   }, 240_000)
+
+  /**
+   * O caso completo: articular pela mordida, montar no articulador e mexer a
+   * mandibula. E o percurso que o usuario faz na tela, com os mesmos modulos
+   * que a interface chama.
+   *
+   * Os pontos de referencia da maxila vem da propria malha (extremo anterior na
+   * linha media e as cuspides posteriores dos dois lados), no frame do scanner:
+   * -Y e anterior neste exportador, e a face oclusal da maxila aponta para -Z.
+   */
+  it('os movimentos mandibulares funcionam com a geometria real montada', async () => {
+    preparar()
+    const rMax = await engine.refineRegistration('mordida', 'maxila', IDENTITY4())
+    const rMan = await engine.refineRegistration('mordida', 'mandibula', IDENTITY4())
+    const relacao = mat4Multiply(rMax.matrix, invertRigid(rMan.matrix))
+
+    const maxila = load(FILES.maxila)
+    const mandibula = load(FILES.mandibula)
+    // Lado DIREITO do paciente = -X aqui. Com o anterior em -Y e o superior em
+    // +Z, a direita e `anterior x superior` = (-Y) x (+Z) = -X. Trocar os dois
+    // faz a montagem virar a arcada de cabeca para baixo — e `mountMaxilla`
+    // avisa exatamente isso, o que serve de confirmacao independente.
+    const LM = {
+      incisal: extremeIn(maxila, [-4, 4], [-26, -21], 'min'),
+      molarRight: extremeIn(maxila, [-30, -18], [14, 24], 'min'),
+      molarLeft: extremeIn(maxila, [18, 30], [14, 24], 'min'),
+    }
+    const incisalInferior = extremeIn(mandibula, [-4, 4], [-23, -18], 'max')
+
+    const montagem = mountMaxilla(LM, DEFAULT_PARAMS.intercondylarDistance, DEFAULT_MOUNTING, [
+      0, 0, 10,
+    ])
+    // A montagem tem que reproduzir os pontos marcados, nao aproxima-los: e uma
+    // transformacao rigida ajustada a um triangulo rigido.
+    expect(montagem.fit.rmsd).toBeLessThan(1e-6)
+    // Com os rotulos certos nao sobra aviso nenhum.
+    expect(montagem.warnings).toEqual([])
+
+    // A mandibula acompanha a maxila pela relacao vinda da mordida, exatamente
+    // como `applyMounting` faz na interface.
+    const mandibulaRA = mat4Multiply(montagem.matrix, relacao)
+    const geom: CaseGeometry = { incisalPoint: applyMat4(mandibulaRA, incisalInferior) }
+
+    // Em repouso o ponto incisal inferior cai logo abaixo do superior, e os dois
+    // ficam a ~100 mm a frente do eixo intercondilar (triangulo de Bonwill).
+    expect(geom.incisalPoint[1]).toBeGreaterThan(80)
+    expect(Math.abs(geom.incisalPoint[2] - montagem.incisalPoint[2])).toBeLessThan(6)
+
+    const repouso = solvePose(DEFAULT_PARAMS, { protrusion: 0, laterotrusion: 0, opening: 0 }, geom)
+    expect(Math.abs(repouso.incisalSeparation)).toBeLessThan(0.01)
+
+    // ---- protrusiva -------------------------------------------------------
+    const protrusiva = solvePose(
+      DEFAULT_PARAMS,
+      { protrusion: 5, laterotrusion: 0, opening: 0 },
+      geom,
+    )
+    // O ponto incisal vai para a FRENTE e para BAIXO: e a guia anterior levando
+    // a mandibula do topo da vertente palatina ate topo a topo.
+    expect(protrusiva.incisalPoint[1]).toBeGreaterThan(repouso.incisalPoint[1] + 1)
+    expect(protrusiva.incisalSeparation).toBeLessThan(0)
+    // Os dois condilos descem juntos pela vertente articular.
+    expect(protrusiva.condyles.right[2]).toBeLessThan(-0.5)
+    expect(protrusiva.condyles.left[2]).toBeLessThan(-0.5)
+    expect(protrusiva.intercondylarError).toBeLessThan(0.5)
+
+    // Desclusao posterior: com guia anterior mais inclinada que a condilar, os
+    // molares tem que se separar. Medido na malha, nao na teoria.
+    //
+    // A medida tem que ser SO na regiao posterior. O minimo da arcada inteira
+    // nao serve: em protrusiva os incisivos ficam topo a topo, entao o minimo
+    // global continua em zero enquanto os molares ja se separaram.
+    //
+    // E tem que ser em CUSPIDES, um punhado delas — nao na regiao posterior
+    // inteira. A regiao inteira arrasta paredes vestibulares e linguais que
+    // passam perto da tuberosidade e do palato, e numa superficie aberta o sinal
+    // da distancia inverte por la; o campo cruza zero em algum lugar e o minimo
+    // da 0.00 em qualquer posicao, inclusive de boca aberta.
+    const cuspides: number[] = []
+    for (const lado of [-1, 1] as const) {
+      for (const y of [6, 11, 16, 21]) {
+        const alvo = extremeIn(
+          mandibula,
+          lado < 0 ? [-30, -16] : [16, 30],
+          [y - 2.5, y + 2.5],
+          'max',
+        )
+        const i = indexOfVertex(mandibula, alvo)
+        expect(i).toBeGreaterThanOrEqual(0)
+        cuspides.push(i)
+      }
+    }
+
+    const RAIO = 6
+    const folgaPosterior = async (pose: { matrix: Mat4 }) => {
+      const campo = await engine.contactMap(
+        'mandibula',
+        'maxila',
+        mat4Multiply(pose.matrix, mandibulaRA),
+        montagem.matrix,
+        RAIO,
+      )
+      let min = Infinity
+      for (const i of cuspides) if (Math.abs(campo[i]) < min) min = Math.abs(campo[i])
+      return min
+    }
+
+    // Em intercuspidacao as cuspides posteriores encostam...
+    const posteriorRepouso = await folgaPosterior(repouso)
+    expect(posteriorRepouso).toBeLessThan(0.5)
+    // ...e em protrusiva a guia anterior as afasta.
+    const posteriorProtrusiva = await folgaPosterior(protrusiva)
+    expect(posteriorProtrusiva).toBeGreaterThan(posteriorRepouso + 0.5)
+
+    // ---- lateralidade -----------------------------------------------------
+    const direita = solvePose(DEFAULT_PARAMS, { protrusion: 0, laterotrusion: 4, opening: 0 }, geom)
+    // Trabalho a direita: o condilo ORBITANTE (esquerdo) e o que anda para a
+    // frente, para baixo e para dentro; o de trabalho quase nao sai do lugar.
+    expect(direita.condyles.left[1]).toBeGreaterThan(1)
+    expect(direita.condyles.left[2]).toBeLessThan(-0.3)
+    expect(Math.abs(direita.condyles.left[0])).toBeLessThan(
+      DEFAULT_PARAMS.intercondylarDistance / 2,
+    )
+    expect(Math.abs(direita.condyles.right[1])).toBeLessThan(1)
+    // E o ponto incisal desvia para o lado de trabalho (+X = direita).
+    expect(direita.incisalPoint[0]).toBeGreaterThan(repouso.incisalPoint[0])
+    expect(direita.intercondylarError).toBeLessThan(0.5)
+
+    // A esquerda e o espelho.
+    const esquerda = solvePose(
+      DEFAULT_PARAMS,
+      { protrusion: 0, laterotrusion: -4, opening: 0 },
+      geom,
+    )
+    expect(esquerda.condyles.right[1]).toBeGreaterThan(1)
+    expect(esquerda.incisalPoint[0]).toBeLessThan(repouso.incisalPoint[0])
+
+    // A lateralidade tambem descluí a posterior, pela guia canina/anterior.
+    expect(await folgaPosterior(direita)).toBeGreaterThan(posteriorRepouso + 0.3)
+
+    // ---- abertura ---------------------------------------------------------
+    const abertura = solvePose(
+      DEFAULT_PARAMS,
+      { protrusion: 0, laterotrusion: 0, opening: 20 },
+      geom,
+    )
+    expect(abertura.incisalSeparation).toBeLessThan(-20)
+    // Boca aberta: as cuspides posteriores saem inteiras do raio de busca.
+    expect(await folgaPosterior(abertura)).toBeGreaterThanOrEqual(RAIO)
+    const folgaAberta = await engine.relationship(
+      'mandibula',
+      'maxila',
+      mat4Multiply(abertura.matrix, mandibulaRA),
+      montagem.matrix,
+      2000,
+      15,
+    )
+    // E nada mais encosta em lugar nenhum. Sem nenhum par no raio de busca, a
+    // medida devolve o proprio raio — nunca NaN, que iria parar na tela.
+    expect(folgaAberta.matched).toBe(0)
+    expect(folgaAberta.minUnsigned).toBe(15)
+    expect(Number.isNaN(folgaAberta.median)).toBe(false)
+  }, 300_000)
 })

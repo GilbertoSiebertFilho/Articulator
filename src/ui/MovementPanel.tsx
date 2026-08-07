@@ -152,8 +152,12 @@ export function MovementPanel() {
             <Stat
               label="Separacao no ponto incisal"
               value={`${pose.incisalSeparation >= 0 ? '+' : ''}${pose.incisalSeparation.toFixed(2)} mm`}
-              tone={pose.incisalSeparation < -0.01 ? 'warn' : 'neutral'}
-              hint="Deslocamento vertical do ponto incisal em relacao a posicao de referencia."
+              // Descer e o esperado: em protrusiva a borda incisal inferior
+              // desliza pela vertente palatina ate topo a topo, e em abertura
+              // ela desce mais ainda. SUBIR e que nao pode — significaria o
+              // ponto incisal inferior entrando na maxila.
+              tone={pose.incisalSeparation > 0.01 ? 'warn' : 'neutral'}
+              hint="Deslocamento vertical do ponto incisal em relacao a posicao de referencia. Negativo = desceu, que e o normal fora da posicao de intercuspidacao."
             />
             <Stat
               label="Condilo direito"

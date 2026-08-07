@@ -87,7 +87,11 @@ export interface RelationshipStats {
   penetrating: number
   /** Quantos estao a 0,3 mm ou menos da superficie, de um lado ou do outro. */
   touching: number
-  /** Menor distancia com sinal dentro da faixa em que o sinal vale, mm. */
+  /**
+   * Menor distancia com sinal dentro da faixa em que o sinal vale, mm. Quando
+   * nada foi alcancado, vale `maxDistance` — as arcadas estao pelo menos a essa
+   * distancia, que e o que se sabe.
+   */
   min: number
   /** Menor distancia ABSOLUTA a superficie, mm. Nao depende de sinal nenhum. */
   minUnsigned: number
@@ -332,8 +336,11 @@ export class GeomEngine {
     }
 
     signed.sort((a, b) => a - b)
+    // Sem nenhum par dentro do raio, a distancia nao e desconhecida: e MAIOR que
+    // o raio de busca. Devolver NaN aqui imprimia "Folga minima NaN mm" na tela
+    // toda vez que a boca ficava aberta o bastante para nada se alcancar.
     const at = (q: number) =>
-      signed.length ? signed[Math.min(signed.length - 1, Math.floor(signed.length * q))] : NaN
+      signed.length ? signed[Math.min(signed.length - 1, Math.floor(signed.length * q))] : maxDistance
 
     // Spread com dezenas de milhares de argumentos estoura a pilha; laco.
     const absolutos = signed.map(Math.abs)
@@ -347,8 +354,8 @@ export class GeomEngine {
       // Encostando: 0,3 mm cobre a folga residual tipica de um registro de
       // mordida de scanner, que raramente fecha em zero absoluto.
       touching: absolutos.filter((d) => d <= 0.3).length,
-      min: signed.length ? signed[0] : NaN,
-      minUnsigned: absolutos.length ? minAbs : NaN,
+      min: signed.length ? signed[0] : maxDistance,
+      minUnsigned: absolutos.length ? minAbs : maxDistance,
       nearFraction: absolutos.length
         ? absolutos.filter((d) => d <= 1).length / absolutos.length
         : 0,
