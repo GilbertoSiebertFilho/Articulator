@@ -7,7 +7,12 @@
  * o worker (CSP que bloqueia `blob:`, pagina aberta via `file://`).
  */
 
-import { GeomEngine } from '../core/geom-engine'
+import {
+  GeomEngine,
+  type GlobalRegisterOptions,
+  type GlobalRegisterResult,
+  type RelationshipStats,
+} from '../core/geom-engine'
 import type { Mat4 } from '../core/linalg'
 import type { IcpOptions } from '../core/registration'
 
@@ -36,6 +41,32 @@ export type WorkerRequest =
       options?: Partial<IcpOptions>
     }
   | { id: number; type: 'correspondence'; aId: string; bId: string; tolerance?: number }
+  | {
+      id: number
+      type: 'relationship'
+      sourceId: string
+      targetId: string
+      sourceMatrix: Float64Array
+      targetMatrix: Float64Array
+      sampleSize: number
+      maxDistance: number
+    }
+  | {
+      id: number
+      type: 'refineRegistration'
+      sourceId: string
+      targetId: string
+      initial: Float64Array
+      inlierDistance?: number
+    }
+  | {
+      id: number
+      type: 'globalRegister'
+      sourceId: string
+      targetId: string
+      initial: Float64Array
+      options?: GlobalRegisterOptions
+    }
   | {
       id: number
       type: 'seatOffset'
@@ -76,6 +107,9 @@ export type WorkerResponse =
       reason: string
     }
   | { id: number; ok: true; type: 'seatOffset'; offset: number; samples: number; hits: number }
+  | ({ id: number; ok: true; type: 'relationship' } & RelationshipStats)
+  | ({ id: number; ok: true; type: 'globalRegister' } & GlobalRegisterResult)
+  | ({ id: number; ok: true; type: 'refineRegistration' } & GlobalRegisterResult)
   | { id: number; ok: true; type: 'progress'; done: number; total: number }
   | { id: number; ok: false; error: string }
 
@@ -130,6 +164,41 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       case 'correspondence': {
         const r = engine.correspondence(req.aId, req.bId, req.tolerance)
         post({ id: req.id, ok: true, type: 'correspondence', ...r })
+        break
+      }
+
+      case 'relationship': {
+        const r = engine.relationship(
+          req.sourceId,
+          req.targetId,
+          req.sourceMatrix as Mat4,
+          req.targetMatrix as Mat4,
+          req.sampleSize,
+          req.maxDistance,
+        )
+        post({ id: req.id, ok: true, type: 'relationship', ...r })
+        break
+      }
+
+      case 'refineRegistration': {
+        const r = engine.refineRegistration(
+          req.sourceId,
+          req.targetId,
+          req.initial as Mat4,
+          req.inlierDistance,
+        )
+        post({ id: req.id, ok: true, type: 'refineRegistration', ...r })
+        break
+      }
+
+      case 'globalRegister': {
+        const r = engine.globalRegister(
+          req.sourceId,
+          req.targetId,
+          req.initial as Mat4,
+          req.options,
+        )
+        post({ id: req.id, ok: true, type: 'globalRegister', ...r })
         break
       }
 

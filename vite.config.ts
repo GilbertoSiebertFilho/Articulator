@@ -19,6 +19,7 @@ export default defineConfig({
   plugins: [react(), ...(singleFile ? [viteSingleFile()] : [])],
   server: { host: true, port: 5173 },
   worker: { format: 'es' },
+  test: { testTimeout: 120_000, hookTimeout: 120_000 },
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 3000,

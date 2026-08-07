@@ -21,6 +21,7 @@ import {
   IDENTITY4,
   applyMat4,
   invertRigid,
+  kabsch,
   mat4Multiply,
 } from '../core/linalg'
 import { parseSTL, boundingBox } from '../core/stl'
@@ -38,9 +39,24 @@ import {
 } from '../core/articulator'
 import { type MountingParams, DEFAULT_MOUNTING, mountMaxilla } from '../core/mounting'
 import { type ContactThresholds, type OcclusalReport, DEFAULT_THRESHOLDS, analyzeOcclusion } from '../core/occlusion'
+import {
+  type ArticulationDiagnosis,
+  diagnoseArticulation,
+  judgeBiteFit,
+} from '../core/articulation'
 import { geomWorker } from './worker-client'
 
-export type ModelRole = 'maxilla' | 'mandible' | 'bite' | 'unassigned'
+/**
+ * Os scanners chamam de "mordida" duas coisas diferentes, e elas pedem
+ * tratamentos opostos:
+ *
+ *  · `biteScan`  varredura vestibular com o paciente ocluido, capturando as
+ *                DUAS arcadas de uma vez. E uma malha propria, diferente das
+ *                arcadas, e serve para ARTICULAR maxila e mandibula.
+ *  · `bite`      a mesma malha mandibular exportada numa posicao excursiva.
+ *                Serve para LER a trajetoria condilar do paciente.
+ */
+export type ModelRole = 'maxilla' | 'mandible' | 'biteScan' | 'bite' | 'unassigned'
 
 export interface ModelEntry {
   id: string
@@ -83,6 +99,17 @@ export interface LandmarkSet {
   wilson: Vec3[]
   /** Pontos livres para ajuste do plano oclusal (no modelo mandibular). */
   occlusalPlane: Vec3[]
+
+  // --- pares homologos para alinhar as arcadas a varredura de mordida ------
+  // Casados por ORDEM: o 1o de `...Arch` corresponde ao 1o de `...Scan`.
+  /** Pontos marcados na MAXILA. */
+  biteMaxillaArch: Vec3[]
+  /** Os mesmos pontos, marcados na varredura de mordida. */
+  biteMaxillaScan: Vec3[]
+  /** Pontos marcados na MANDIBULA. */
+  biteMandibleArch: Vec3[]
+  /** Os mesmos pontos, marcados na varredura de mordida. */
+  biteMandibleScan: Vec3[]
 }
 
 /**
@@ -95,9 +122,39 @@ export type SinglePointKey =
   | 'maxillaryMolarRight'
   | 'maxillaryMolarLeft'
   | 'mandibularIncisal'
-export type MultiPointKey = 'spee' | 'wilson' | 'occlusalPlane'
+export type MultiPointKey =
+  | 'spee'
+  | 'wilson'
+  | 'occlusalPlane'
+  | 'biteMaxillaArch'
+  | 'biteMaxillaScan'
+  | 'biteMandibleArch'
+  | 'biteMandibleScan'
 
-export const MULTI_POINT_KEYS: readonly MultiPointKey[] = ['spee', 'wilson', 'occlusalPlane']
+export const MULTI_POINT_KEYS: readonly MultiPointKey[] = [
+  'spee',
+  'wilson',
+  'occlusalPlane',
+  'biteMaxillaArch',
+  'biteMaxillaScan',
+  'biteMandibleArch',
+  'biteMandibleScan',
+]
+
+/**
+ * Em qual modelo cada ponto e marcado.
+ *
+ * Sem isso, clicar para marcar um ponto da maxila sobre a mandibula registraria
+ * a coordenada errada em silencio — e o erro so apareceria muito depois, como
+ * uma montagem torta.
+ */
+export function pickModelIdFor(key: keyof LandmarkSet, s: AppState): string | null {
+  if (key === 'biteMaxillaScan' || key === 'biteMandibleScan') {
+    return s.models.find((m) => m.role === 'biteScan')?.id ?? null
+  }
+  if (key === 'biteMaxillaArch' || key.startsWith('maxillary')) return s.maxillaId
+  return s.mandibleId
+}
 
 export const isMultiPointKey = (k: keyof LandmarkSet): k is MultiPointKey =>
   (MULTI_POINT_KEYS as readonly string[]).includes(k)
@@ -112,6 +169,10 @@ const EMPTY_LANDMARKS: LandmarkSet = {
   spee: [],
   wilson: [],
   occlusalPlane: [],
+  biteMaxillaArch: [],
+  biteMaxillaScan: [],
+  biteMandibleArch: [],
+  biteMandibleScan: [],
 }
 
 export interface LogEntry {
@@ -138,6 +199,7 @@ interface AppState {
   viewMode: ViewMode
 
   occlusalReport: OcclusalReport | null
+  articulation: ArticulationDiagnosis | null
   busy: { label: string; progress: number } | null
   log: LogEntry[]
 
@@ -162,6 +224,9 @@ interface AppState {
   setViewMode: (m: ViewMode) => void
   toggle: (key: 'showArticulatorRig' | 'showCondylarPaths' | 'showIncisalPath' | 'showLandmarks') => void
   registerBite: (modelId: string) => Promise<void>
+  articulateWithBiteScan: (biteScanId?: string) => Promise<void>
+  alignBiteByLandmarks: () => Promise<void>
+  checkArticulation: () => Promise<void>
   registerByIcp: (sourceId: string, targetId: string) => Promise<void>
   seatModels: () => Promise<void>
   computeContacts: () => Promise<void>
@@ -194,6 +259,7 @@ export const useStore = create<AppState>((set, get) => ({
   viewMode: 'normal',
 
   occlusalReport: null,
+  articulation: null,
   busy: null,
   log: [],
 
@@ -216,7 +282,7 @@ export const useStore = create<AppState>((set, get) => ({
 
         const id = nextId()
         const name = file.name.replace(/\.stl$/i, '')
-        const role = guessRole(name, get().models)
+        const role = guessRole(name, parsed.positions.length, get().models)
 
         const entry: ModelEntry = {
           id,
@@ -266,6 +332,7 @@ export const useStore = create<AppState>((set, get) => ({
       }
     }
     await get().autoDetectBites()
+    await get().checkArticulation()
   },
 
   removeModel: (id) => {
@@ -422,6 +489,152 @@ export const useStore = create<AppState>((set, get) => ({
       }))
       s.pushLog('ok', `${model.name}: ${r.reason}`)
       get().refreshBiteAnalyses()
+    } catch (err) {
+      s.pushLog('error', err instanceof Error ? err.message : String(err))
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  /**
+   * Mede a relacao atual entre as arcadas e guarda o diagnostico.
+   *
+   * Roda sozinho depois de carregar modelos, montar ou articular — e o que
+   * impede o caso de seguir calado para a analise oclusal com duas arcadas que
+   * nunca foram postas em relacao uma com a outra.
+   */
+  checkArticulation: async () => {
+    const s = get()
+    const maxilla = s.models.find((m) => m.id === s.maxillaId)
+    const mandible = s.models.find((m) => m.id === s.mandibleId)
+    if (!maxilla || !mandible) {
+      set({ articulation: null })
+      return
+    }
+    try {
+      const stats = await geomWorker.relationship(
+        mandible.id,
+        maxilla.id,
+        mandible.matrix,
+        maxilla.matrix,
+      )
+      set({ articulation: diagnoseArticulation(stats) })
+    } catch (err) {
+      s.pushLog('error', err instanceof Error ? err.message : String(err))
+    }
+  },
+
+  /**
+   * Articula maxila e mandibula usando a varredura de mordida.
+   *
+   * Cada arcada e registrada contra a mordida por registro global — busca
+   * multi-hipotese, entao nao exige que os STLs cheguem numa posicao inicial
+   * parecida. A composicao das duas poses da a relacao intermaxilar:
+   *
+   *   mandibula -> mordida -> maxila
+   *
+   * A maxila NAO se mexe: ela e a referencia. Quem se move e a mandibula (e a
+   * propria mordida, que passa a acompanhar a maxila).
+   */
+  articulateWithBiteScan: async (biteScanId) => {
+    const s = get()
+    const maxilla = s.models.find((m) => m.id === s.maxillaId)
+    const mandible = s.models.find((m) => m.id === s.mandibleId)
+    if (!maxilla || !mandible) {
+      return s.pushLog('error', 'Defina qual modelo e a MAXILA e qual e a MANDIBULA primeiro.')
+    }
+
+    const scan =
+      s.models.find((m) => m.id === biteScanId) ??
+      s.models.find((m) => m.role === 'biteScan')
+    if (!scan) {
+      return s.pushLog(
+        'error',
+        'Nenhuma varredura de mordida carregada. Carregue o STL da mordida e marque o papel ' +
+          'dele como "Varredura de mordida" na aba Modelos.',
+      )
+    }
+    if (scan.id === maxilla.id || scan.id === mandible.id) {
+      return s.pushLog('error', 'A varredura de mordida precisa ser um terceiro modelo.')
+    }
+
+    set({ busy: { label: 'Procurando a maxila na mordida', progress: 0.05 } })
+    try {
+      // Identidade como ponto de partida: se o scanner ja exportou tudo no
+      // mesmo referencial, essa hipotese vence de imediato.
+      const toMaxilla = await geomWorker.globalRegister(scan.id, maxilla.id, IDENTITY4())
+      set({ busy: { label: 'Procurando a mandibula na mordida', progress: 0.5 } })
+      const toMandible = await geomWorker.globalRegister(scan.id, mandible.id, IDENTITY4())
+      await applyBiteAlignment(get, set, scan, maxilla, mandible, toMaxilla, toMandible, 'automatico')
+    } catch (err) {
+      s.pushLog('error', err instanceof Error ? err.message : String(err))
+    } finally {
+      set({ busy: null })
+    }
+  },
+
+  /**
+   * Articula as arcadas a partir de pares de pontos homologos marcados na
+   * varredura de mordida e em cada arcada.
+   *
+   * E o caminho confiavel, e o que os CADs odontologicos usam. A busca
+   * automatica falha quando as malhas se cobrem apenas em parte: o ICP tem
+   * bacia de atracao pequena nessa situacao e assenta num minimo local — medido,
+   * nao suposto (ver `bite-scan.test.ts`). Tres pontos marcados dao a pose
+   * inicial de que o refino precisa.
+   */
+  alignBiteByLandmarks: async () => {
+    const s = get()
+    const maxilla = s.models.find((m) => m.id === s.maxillaId)
+    const mandible = s.models.find((m) => m.id === s.mandibleId)
+    const scan = s.models.find((m) => m.role === 'biteScan')
+    if (!maxilla || !mandible || !scan) {
+      return s.pushLog(
+        'error',
+        'Sao necessarios tres modelos: maxila, mandibula e varredura de mordida.',
+      )
+    }
+
+    const L = s.landmarks
+    const pairs: Array<[string, Vec3[], Vec3[]]> = [
+      ['Maxila', L.biteMaxillaScan, L.biteMaxillaArch],
+      ['Mandibula', L.biteMandibleScan, L.biteMandibleArch],
+    ]
+    for (const [nome, a, b] of pairs) {
+      if (a.length < 3 || b.length < 3) {
+        return s.pushLog(
+          'error',
+          `${nome}: marque ao menos 3 pontos na arcada e os 3 correspondentes na mordida ` +
+            `(estao ${b.length} e ${a.length}).`,
+        )
+      }
+      if (a.length !== b.length) {
+        return s.pushLog(
+          'error',
+          `${nome}: o numero de pontos precisa ser igual nos dois lados ` +
+            `(${b.length} na arcada, ${a.length} na mordida).`,
+        )
+      }
+    }
+
+    set({ busy: { label: 'Alinhando a maxila pelos pontos', progress: 0.05 } })
+    try {
+      const seed = (scanPts: Vec3[], archPts: Vec3[]) =>
+        kabsch(Float64Array.from(scanPts.flat()), Float64Array.from(archPts.flat()))
+
+      const seedMax = seed(L.biteMaxillaScan, L.biteMaxillaArch)
+      const seedMan = seed(L.biteMandibleScan, L.biteMandibleArch)
+      s.pushLog(
+        'info',
+        `Pontos homologos: residuo de ${seedMax.rmsd.toFixed(2)} mm na maxila e ` +
+          `${seedMan.rmsd.toFixed(2)} mm na mandibula. Acima de ~1,5 mm, remarque — a marcacao ` +
+          `imprecisa limita a precisao final.`,
+      )
+
+      const toMaxilla = await geomWorker.refineRegistration(scan.id, maxilla.id, seedMax.matrix)
+      set({ busy: { label: 'Alinhando a mandibula pelos pontos', progress: 0.55 } })
+      const toMandible = await geomWorker.refineRegistration(scan.id, mandible.id, seedMan.matrix)
+      await applyBiteAlignment(get, set, scan, maxilla, mandible, toMaxilla, toMandible, 'pontos homologos')
     } catch (err) {
       s.pushLog('error', err instanceof Error ? err.message : String(err))
     } finally {
@@ -688,19 +901,89 @@ geomWorker.onFallback = (reason) => {
     )
 }
 
-function guessRole(name: string, existing: ModelEntry[]): ModelRole {
-  const n = name.toLowerCase()
-  const hasMaxilla = existing.some((m) => m.role === 'maxilla')
-  const hasMandible = existing.some((m) => m.role === 'mandible')
+/**
+ * Aplica o resultado de um alinhamento pela mordida — comum aos dois caminhos,
+ * o automatico e o por pontos homologos.
+ *
+ * A maxila NAO se move: ela e a referencia da montagem. Quem vai ao lugar e a
+ * mandibula, pela composicao das duas poses:
+ *
+ *   mandibula-local -> mordida-local -> maxila-local
+ *
+ * Nada e aplicado se o encaixe nao passar no criterio de qualidade: melhor
+ * deixar o caso como estava do que move-lo para uma posicao errada com ar de
+ * certa.
+ */
+async function applyBiteAlignment(
+  get: () => AppState,
+  set: (partial: Partial<AppState> | ((s: AppState) => Partial<AppState>)) => void,
+  scan: ModelEntry,
+  maxilla: ModelEntry,
+  mandible: ModelEntry,
+  toMaxilla: { matrix: Mat4; inlierFraction: number; rmsd: number },
+  toMandible: { matrix: Mat4; inlierFraction: number; rmsd: number },
+  metodo: string,
+): Promise<void> {
+  const { pushLog } = get()
+  const qMax = judgeBiteFit('Maxila', toMaxilla.inlierFraction, toMaxilla.rmsd)
+  const qMan = judgeBiteFit('Mandibula', toMandible.inlierFraction, toMandible.rmsd)
+  pushLog(qMax.nivel === 'bom' ? 'ok' : 'warn', qMax.mensagem)
+  pushLog(qMan.nivel === 'bom' ? 'ok' : 'warn', qMan.mensagem)
 
-  if (/upper|maxill|superior|sup\b|max\b/.test(n) && !hasMaxilla) return 'maxilla'
-  if (/lower|mandib|inferior|inf\b|mand\b/.test(n)) {
-    // Registros extras de mordida sao mandibulares, mas so o primeiro vira a
-    // referencia; os demais entram como registros.
-    if (/extra|bite\s*[12]|mordida\s*[12]/.test(n) && hasMandible) return 'bite'
-    if (!hasMandible) return 'mandible'
-    return 'bite'
+  if (!qMax.aceitavel || !qMan.aceitavel) {
+    pushLog(
+      'error',
+      `Articulacao NAO aplicada (${metodo}): o encaixe contra a mordida ficou fraco demais para ` +
+        `ser confiavel. Nada foi movido. Tente o alinhamento por pontos homologos, marcando ` +
+        `pontos bem espalhados e faceis de reconhecer nas duas malhas.`,
+    )
+    return
   }
-  if (/bite|mordida|registro/.test(n)) return hasMandible ? 'bite' : 'mandible'
+
+  const mandibleToMaxilla = mat4Multiply(toMaxilla.matrix, invertRigid(toMandible.matrix))
+
+  set((st) => ({
+    models: st.models.map((m) => {
+      if (m.id === mandible.id) {
+        return { ...m, matrix: mat4Multiply(maxilla.matrix, mandibleToMaxilla), distances: null }
+      }
+      if (m.id === scan.id) {
+        // A mordida acompanha a maxila e sai de cena: ela cobre as faces
+        // vestibulares e atrapalha a leitura da oclusao.
+        return { ...m, matrix: mat4Multiply(maxilla.matrix, toMaxilla.matrix), visible: false }
+      }
+      return m
+    }),
+    occlusalReport: null,
+  }))
+
+  pushLog(
+    'ok',
+    `Arcadas articuladas por ${metodo}, usando "${scan.name}". A varredura foi ocultada — ` +
+      `reative-a na aba Modelos para conferir o encaixe visualmente.`,
+  )
+  await get().checkArticulation()
+  const diag = get().articulation
+  if (diag) pushLog(diag.utilizavel ? 'ok' : 'warn', `${diag.titulo}. ${diag.detalhe}`)
+}
+
+function guessRole(name: string, positionCount: number, existing: ModelEntry[]): ModelRole {
+  const n = name.toLowerCase()
+  const maxilla = existing.find((m) => m.role === 'maxilla')
+  const mandible = existing.find((m) => m.role === 'mandible')
+
+  const looksLikeBite = /bite|mordida|oclus|occlus|buccal|vestibular|registr/.test(n)
+  // Mesma contagem de vertices que a mandibula de referencia: e a MESMA malha
+  // noutra posicao, ou seja, um registro excursivo — nao uma varredura nova.
+  const sameMeshAsMandible = !!mandible && mandible.positions.length === positionCount
+
+  if (/upper|maxill|superior|\bsup\b|\bmax\b/.test(n) && !maxilla) return 'maxilla'
+
+  if (/lower|mandib|inferior|\binf\b|\bmand\b/.test(n)) {
+    if (!mandible) return 'mandible'
+    return sameMeshAsMandible ? 'bite' : 'biteScan'
+  }
+
+  if (looksLikeBite) return sameMeshAsMandible ? 'bite' : 'biteScan'
   return 'unassigned'
 }

@@ -16,7 +16,12 @@ import GeomWorker from '../workers/geom.worker?worker&inline'
 import type { WorkerRequest, WorkerResponse } from '../workers/geom.worker'
 import type { Mat4 } from '../core/linalg'
 import type { IcpOptions } from '../core/registration'
-import { GeomEngine } from '../core/geom-engine'
+import {
+  GeomEngine,
+  type GlobalRegisterOptions,
+  type GlobalRegisterResult,
+  type RelationshipStats,
+} from '../core/geom-engine'
 
 type Pending = {
   resolve: (v: any) => void
@@ -261,6 +266,77 @@ class GeomClient {
       sampleSize,
       maxTravel,
     )
+  }
+
+  /** Estatisticas da relacao espacial entre duas malhas. */
+  async relationship(
+    sourceId: string,
+    targetId: string,
+    sourceMatrix: Mat4,
+    targetMatrix: Mat4,
+    sampleSize = 4000,
+    maxDistance = 15,
+  ): Promise<RelationshipStats> {
+    if ((await this.resolveBackend()) === 'worker') {
+      return this.send<RelationshipStats>({
+        type: 'relationship',
+        sourceId,
+        targetId,
+        sourceMatrix,
+        targetMatrix,
+        sampleSize,
+        maxDistance,
+      })
+    }
+    await GeomClient.yieldToUi()
+    return this.engine!.relationship(
+      sourceId,
+      targetId,
+      sourceMatrix,
+      targetMatrix,
+      sampleSize,
+      maxDistance,
+    )
+  }
+
+  /** Refino a partir de uma pose ja proxima (tipicamente de pontos homologos). */
+  async refineRegistration(
+    sourceId: string,
+    targetId: string,
+    initial: Mat4,
+    inlierDistance?: number,
+  ): Promise<GlobalRegisterResult> {
+    if ((await this.resolveBackend()) === 'worker') {
+      return this.send<GlobalRegisterResult>({
+        type: 'refineRegistration',
+        sourceId,
+        targetId,
+        initial,
+        inlierDistance,
+      })
+    }
+    await GeomClient.yieldToUi()
+    return this.engine!.refineRegistration(sourceId, targetId, initial, inlierDistance)
+  }
+
+  /** Registro global multi-hipotese: nao depende de alinhamento inicial bom. */
+  async globalRegister(
+    sourceId: string,
+    targetId: string,
+    initial: Mat4,
+    options?: GlobalRegisterOptions,
+  ): Promise<GlobalRegisterResult> {
+    if ((await this.resolveBackend()) === 'worker') {
+      return this.send<GlobalRegisterResult>({
+        type: 'globalRegister',
+        sourceId,
+        targetId,
+        initial,
+        options,
+      })
+    }
+    await GeomClient.yieldToUi()
+    return this.engine!.globalRegister(sourceId, targetId, initial, options)
   }
 
   async correspondence(aId: string, bId: string, tolerance?: number) {

@@ -23,7 +23,19 @@ import {
   type ClosestPointHit,
   type IcpOptions,
 } from './registration'
-import { type Mat4, type Vec3, applyMat4, applyMat4Dir, invertRigid, normalize } from './linalg'
+import {
+  type Mat4,
+  type Vec3,
+  applyMat4,
+  applyMat4Dir,
+  applyR,
+  composeRT,
+  invertRigid,
+  jacobiEigen,
+  matMul3,
+  normalize,
+  rotationAroundAxis,
+} from './linalg'
 
 interface Entry {
   positions: Float32Array
@@ -47,6 +59,50 @@ export interface IcpSummary {
   iterations: number
   rmsd: number
   pairs: number
+  converged: boolean
+}
+
+export interface RelationshipStats {
+  /** Pontos amostrados na fonte. */
+  samples: number
+  /** Quantos acharam superficie do alvo dentro do raio de busca. */
+  matched: number
+  /** Quantos penetram o alvo (distancia com sinal negativa). */
+  penetrating: number
+  /** Quantos estao a 0,2 mm ou menos da superficie, de um lado ou do outro. */
+  touching: number
+  /** Menor distancia com sinal, mm. */
+  min: number
+  /** 5o percentil das distancias com sinal, mm. */
+  p05: number
+  /** Mediana das distancias com sinal, mm. */
+  median: number
+  /** Raio de busca usado. */
+  maxDistance: number
+}
+
+export interface GlobalRegisterOptions {
+  /** Ate esta distancia um ponto conta como sobreposto, mm. */
+  inlierDistance?: number
+  /** Quantas hipoteses da triagem seguem para o refino completo. */
+  finalists?: number
+  /** Passos da varredura de rotacao no plano. */
+  yawSteps?: number
+  /** Pontos amostrados para pontuar as hipoteses. */
+  sampleSize?: number
+  /** Fracao de pares mantida no ICP (o resto e descartado como outlier). */
+  trimRatio?: number
+}
+
+export interface GlobalRegisterResult {
+  matrix: Mat4
+  /** Fracao dos pontos da fonte que encontrou superficie do alvo por perto. */
+  inlierFraction: number
+  /** Residuo entre os pontos sobrepostos, mm. */
+  rmsd: number
+  /** Indice da hipotese vencedora (-1 se nenhuma pontuou). */
+  hypothesis: number
+  hypothesesTried: number
   converged: boolean
 }
 
@@ -210,6 +266,272 @@ export class GeomEngine {
     return { offset: Number.isFinite(offset) ? offset : 0, samples, hits }
   }
 
+  /**
+   * Estatisticas da relacao espacial entre duas malhas, por amostragem.
+   *
+   * E o que permite dizer se duas arcadas estao numa relacao intermaxilar
+   * plausivel ou se cada uma esta apenas deitada no proprio plano — situacao
+   * comum, porque exportadores de modelo reapoiam cada arcada em Z = 0 com a
+   * face oclusal para cima, para impressao 3D.
+   */
+  relationship(
+    sourceId: string,
+    targetId: string,
+    sourceMatrix: Mat4,
+    targetMatrix: Mat4,
+    sampleSize: number,
+    maxDistance: number,
+  ): RelationshipStats {
+    const source = this.require(sourceId)
+    const target = this.require(targetId)
+    const toTargetLocal = invertRigid(targetMatrix)
+
+    const n = source.positions.length / 3
+    const stride = Math.max(1, Math.floor(n / Math.max(1, sampleSize)))
+    const p: Vec3 = [0, 0, 0]
+    const signed: number[] = []
+
+    let samples = 0
+    let penetrating = 0
+    for (let i = 0; i < n; i += stride) {
+      p[0] = source.positions[i * 3]
+      p[1] = source.positions[i * 3 + 1]
+      p[2] = source.positions[i * 3 + 2]
+      const local = applyMat4(toTargetLocal, applyMat4(sourceMatrix, p))
+      samples++
+      const hit = this.closestSigned(target, local, maxDistance)
+      if (!hit) continue
+      signed.push(hit.signed)
+      if (hit.signed < 0) penetrating++
+    }
+
+    signed.sort((a, b) => a - b)
+    const at = (q: number) =>
+      signed.length ? signed[Math.min(signed.length - 1, Math.floor(signed.length * q))] : NaN
+
+    return {
+      samples,
+      matched: signed.length,
+      penetrating,
+      // Dentro do raio de busca mas praticamente encostando.
+      touching: signed.filter((d) => Math.abs(d) <= 0.2).length,
+      min: signed.length ? signed[0] : NaN,
+      p05: at(0.05),
+      median: at(0.5),
+      maxDistance,
+    }
+  }
+
+  /**
+   * Registro global: procura a pose que melhor encaixa a fonte no alvo sem
+   * depender de um alinhamento inicial bom.
+   *
+   * O ICP sozinho e local — parte de onde esta e cai no minimo mais proximo.
+   * Aqui varias hipoteses de partida sao geradas (alinhamento de centroides,
+   * inversoes de 180 graus em torno dos eixos principais e uma varredura de
+   * rotacao no plano), cada uma recebe um ICP curto, e a melhor por FRACAO DE
+   * SOBREPOSICAO segue para um ICP longo.
+   *
+   * A pontuacao usa sobreposicao, nao residuo: com malhas que se cobrem
+   * parcialmente — e uma mordida vestibular cobre so uma faixa de cada arcada —
+   * um encaixe minusculo tem residuo minusculo e venceria por RMS.
+   */
+  globalRegister(
+    sourceId: string,
+    targetId: string,
+    initial: Mat4,
+    options: GlobalRegisterOptions = {},
+  ): GlobalRegisterResult {
+    const {
+      inlierDistance = 0.6,
+      yawSteps = 12,
+      sampleSize = 1500,
+      trimRatio = 0.55,
+      finalists = 4,
+    } = options
+
+    const source = this.require(sourceId)
+    const target = this.require(targetId)
+    const closest = (p: Vec3, maxD: number) => this.closestSigned(target, p, maxD)
+
+    // Escala do caso, usada para dimensionar os raios de busca. Uma arcada tem
+    // 40 a 90 mm; fixar milimetros na mao quebraria com qualquer outra escala.
+    const span = extent(target.positions)
+
+    // Amostra fixa da fonte, usada para pontuar todas as hipoteses de forma
+    // comparavel.
+    const n = source.positions.length / 3
+    const stride = Math.max(1, Math.floor(n / sampleSize))
+    const probe: Vec3[] = []
+    for (let i = 0; i < n; i += stride) {
+      probe.push([
+        source.positions[i * 3],
+        source.positions[i * 3 + 1],
+        source.positions[i * 3 + 2],
+      ])
+    }
+
+    const score = (m: Mat4, tolerance: number): { inlierFraction: number; rmsd: number } => {
+      let inliers = 0
+      let sse = 0
+      for (const q of probe) {
+        const hit = closest(applyMat4(m, q), tolerance)
+        if (!hit) continue
+        inliers++
+        sse += hit.distance * hit.distance
+      }
+      return {
+        inlierFraction: inliers / probe.length,
+        rmsd: inliers ? Math.sqrt(sse / inliers) : Infinity,
+      }
+    }
+
+    const hypotheses = buildHypotheses(source.positions, target.positions, initial, yawSteps)
+
+    // ---- triagem: ICP curto e LARGO em cada hipotese ----------------------
+    //
+    // O raio de correspondencia da triagem precisa ser da ordem do proprio
+    // caso, nao de milimetros. Uma varredura de mordida cobre as duas arcadas,
+    // entao o centroide dela nao coincide com o de nenhuma das duas: a hipotese
+    // nasce dezenas de milimetros fora. Com raio apertado o ICP nao alcanca
+    // par nenhum util e todas as hipoteses empatam num encaixe ruim.
+    const triage = hypotheses.map((h, index) => {
+      const m = runIcp(source.positions, closest, h, {
+        maxIterations: 8,
+        sampleSize: 500,
+        maxCorrespondenceDistance: span * 0.35,
+        trimRatio,
+      }).matrix
+      return { index, matrix: m, ...score(m, span * 0.08) }
+    })
+    triage.sort((a, b) => b.inlierFraction - a.inlierFraction || a.rmsd - b.rmsd)
+
+    // ---- refino grosso-para-fino nos finalistas ---------------------------
+    const schedule = refineSchedule(span)
+
+    let best: GlobalRegisterResult | null = null
+    for (const cand of triage.slice(0, Math.max(1, finalists))) {
+      let m = cand.matrix
+      let converged = false
+      for (const step of schedule) {
+        const r = runIcp(source.positions, closest, m, {
+          maxIterations: step.iters,
+          sampleSize: step.samples,
+          maxCorrespondenceDistance: step.dist,
+          trimRatio,
+        })
+        m = r.matrix
+        converged = r.converged
+      }
+      const s = score(m, inlierDistance)
+      if (
+        !best ||
+        s.inlierFraction > best.inlierFraction + 1e-6 ||
+        (Math.abs(s.inlierFraction - best.inlierFraction) <= 1e-6 && s.rmsd < best.rmsd)
+      ) {
+        best = {
+          matrix: m,
+          inlierFraction: s.inlierFraction,
+          rmsd: s.rmsd,
+          hypothesis: cand.index,
+          hypothesesTried: hypotheses.length,
+          converged,
+        }
+      }
+    }
+
+    return (
+      best ?? {
+        matrix: initial,
+        inlierFraction: 0,
+        rmsd: Infinity,
+        hypothesis: -1,
+        hypothesesTried: hypotheses.length,
+        converged: false,
+      }
+    )
+  }
+
+  /**
+   * Refino grosso-para-fino a partir de uma pose inicial JA proxima — tipicamente
+   * a que sai de pontos homologos marcados pelo usuario.
+   *
+   * Nao gera hipoteses: confia na pose recebida e so a apura. E o caminho
+   * confiavel quando as malhas se cobrem parcialmente, situacao em que a busca
+   * automatica nao da conta (ver `globalRegister`).
+   */
+  refineRegistration(
+    sourceId: string,
+    targetId: string,
+    initial: Mat4,
+    inlierDistance = 0.6,
+  ): GlobalRegisterResult {
+    const source = this.require(sourceId)
+    const target = this.require(targetId)
+    const closest = (p: Vec3, maxD: number) => this.closestSigned(target, p, maxD)
+    const span = extent(target.positions)
+
+    let m = initial
+    let converged = false
+    for (const step of refineSchedule(span)) {
+      const r = runIcp(source.positions, closest, m, {
+        maxIterations: step.iters,
+        sampleSize: step.samples,
+        maxCorrespondenceDistance: step.dist,
+        trimRatio: 0.55,
+      })
+      m = r.matrix
+      converged = r.converged
+    }
+
+    const { inlierFraction, rmsd } = this.scoreFit(sourceId, targetId, m, inlierDistance)
+    return {
+      matrix: m,
+      inlierFraction,
+      rmsd,
+      hypothesis: -1,
+      hypothesesTried: 0,
+      converged,
+    }
+  }
+
+  /** Fracao da fonte que encosta no alvo, e o residuo entre esses pontos. */
+  scoreFit(
+    sourceId: string,
+    targetId: string,
+    matrix: Mat4,
+    tolerance: number,
+    sampleSize = 2000,
+  ): { inlierFraction: number; rmsd: number } {
+    const source = this.require(sourceId)
+    const target = this.require(targetId)
+    const n = source.positions.length / 3
+    const stride = Math.max(1, Math.floor(n / sampleSize))
+
+    let inliers = 0
+    let sse = 0
+    let total = 0
+    for (let i = 0; i < n; i += stride) {
+      total++
+      const hit = this.closestSigned(
+        target,
+        applyMat4(matrix, [
+          source.positions[i * 3],
+          source.positions[i * 3 + 1],
+          source.positions[i * 3 + 2],
+        ]),
+        tolerance,
+      )
+      if (!hit) continue
+      inliers++
+      sse += hit.distance * hit.distance
+    }
+    return {
+      inlierFraction: total ? inliers / total : 0,
+      rmsd: inliers ? Math.sqrt(sse / inliers) : Infinity,
+    }
+  }
+
   icp(
     sourceId: string,
     targetId: string,
@@ -248,6 +570,117 @@ export class GeomEngine {
       reason: r.reason,
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Hipoteses de partida do registro global
+// ---------------------------------------------------------------------------
+
+/**
+ * Agenda grosso-para-fino do ICP, dimensionada pela escala do caso.
+ *
+ * Comecar largo e ir apertando e o que permite corrigir um desalinhamento
+ * inicial de milimetros sem depois ficar preso a pares ruins. Os raios sao
+ * fracoes da maior dimensao do alvo — fixar milimetros na mao quebraria com
+ * qualquer outra escala de modelo.
+ */
+function refineSchedule(span: number): Array<{ dist: number; iters: number; samples: number }> {
+  return [
+    { dist: span * 0.12, iters: 20, samples: 1500 },
+    { dist: span * 0.03, iters: 25, samples: 3000 },
+    { dist: Math.max(1, span * 0.01), iters: 30, samples: 4000 },
+  ]
+}
+
+/** Maior dimensao da caixa envolvente: a escala do caso, em mm. */
+function extent(positions: Float32Array): number {
+  const min = [Infinity, Infinity, Infinity]
+  const max = [-Infinity, -Infinity, -Infinity]
+  for (let i = 0; i < positions.length; i += 3) {
+    for (let k = 0; k < 3; k++) {
+      const v = positions[i + k]
+      if (v < min[k]) min[k] = v
+      if (v > max[k]) max[k] = v
+    }
+  }
+  return Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2])
+}
+
+function centroidOf(positions: Float32Array, maxSamples = 20000): Vec3 {
+  const n = positions.length / 3
+  const stride = Math.max(1, Math.floor(n / maxSamples))
+  const c: Vec3 = [0, 0, 0]
+  let count = 0
+  for (let i = 0; i < n; i += stride) {
+    c[0] += positions[i * 3]; c[1] += positions[i * 3 + 1]; c[2] += positions[i * 3 + 2]
+    count++
+  }
+  return [c[0] / count, c[1] / count, c[2] / count]
+}
+
+/** Eixos principais (PCA), do de maior para o de menor variancia. */
+function principalAxes(positions: Float32Array, maxSamples = 20000): [Vec3, Vec3, Vec3] {
+  const c = centroidOf(positions, maxSamples)
+  const n = positions.length / 3
+  const stride = Math.max(1, Math.floor(n / maxSamples))
+  const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+  for (let i = 0; i < n; i += stride) {
+    const d: Vec3 = [
+      positions[i * 3] - c[0],
+      positions[i * 3 + 1] - c[1],
+      positions[i * 3 + 2] - c[2],
+    ]
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) C[r][k] += d[r] * d[k]
+  }
+  const { vectors } = jacobiEigen(C)
+  return [
+    normalize(vectors[0] as Vec3),
+    normalize(vectors[1] as Vec3),
+    normalize(vectors[2] as Vec3),
+  ]
+}
+
+/**
+ * Poses de partida para o registro global.
+ *
+ * A incognita dominante entre duas malhas de um mesmo caso e uma INVERSAO mais
+ * uma rotacao no plano: exportadores reapoiam cada arcada em Z = 0 com a face
+ * oclusal para cima, e a orientacao no plano depende de como o caso foi
+ * escaneado. Por isso a varredura e feita em torno dos eixos principais do
+ * alvo — funciona qualquer que seja o referencial de origem do STL — e nao em
+ * torno dos eixos do mundo.
+ */
+function buildHypotheses(
+  sourcePositions: Float32Array,
+  targetPositions: Float32Array,
+  initial: Mat4,
+  yawSteps: number,
+): Mat4[] {
+  const cs = centroidOf(sourcePositions)
+  const ct = centroidOf(targetPositions)
+  const [e1, e2, e3] = principalAxes(targetPositions)
+
+  /** Pose que leva p -> R(p - cs) + ct. */
+  const about = (r: number[][]): Mat4 => {
+    const rcs = applyR(r, cs)
+    return composeRT(r, [ct[0] - rcs[0], ct[1] - rcs[1], ct[2] - rcs[2]])
+  }
+
+  const identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+  // Inverter 180 graus em torno de e3 e a mesma coisa que uma volta de meia
+  // varredura, entao so e1 e e2 acrescentam poses novas.
+  const flips = [identity, rotationAroundAxis(e1, Math.PI), rotationAroundAxis(e2, Math.PI)]
+
+  // A pose atual entra na disputa: se o scanner ja exportou tudo no mesmo
+  // referencial, ela vence sem custo nenhum.
+  const out: Mat4[] = [initial]
+  for (const flip of flips) {
+    for (let k = 0; k < yawSteps; k++) {
+      const yaw = rotationAroundAxis(e3, (2 * Math.PI * k) / yawSteps)
+      out.push(about(matMul3(flip, yaw)))
+    }
+  }
+  return out
 }
 
 /** Normal da face `faceIndex` de uma malha nao indexada (sopa de triangulos). */

@@ -13,6 +13,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import {
   useStore,
   selectPose,
+  isMultiPointKey,
+  pickModelIdFor,
   type ModelEntry,
   type LandmarkSet,
 } from '../state/store'
@@ -380,6 +382,13 @@ class SceneApi {
       for (const p of L.spee) add(p, mandibleWorld ?? mandible.matrix, 0xf5a623, 0.7)
       for (const p of L.wilson) add(p, mandibleWorld ?? mandible.matrix, 0x9d7bf5, 0.7)
       for (const p of L.occlusalPlane) add(p, mandibleWorld ?? mandible.matrix, 0x4c8bf5, 0.7)
+      for (const p of L.biteMandibleArch) add(p, mandibleWorld ?? mandible.matrix, 0x00e5c0, 1.0)
+    }
+    if (maxilla) for (const p of L.biteMaxillaArch) add(p, maxilla.matrix, 0x00e5c0, 1.0)
+    const scan = state.models.find((m) => m.role === 'biteScan')
+    if (scan) {
+      for (const p of L.biteMaxillaScan) add(p, scan.matrix, 0xffa53d, 1.0)
+      for (const p of L.biteMandibleScan) add(p, scan.matrix, 0xffa53d, 1.0)
     }
 
     // Pontos de contato do ultimo calculo.
@@ -455,7 +464,7 @@ class SceneApi {
     // So aceita o modelo que faz sentido para o alvo de marcacao: marcar o
     // ponto incisal maxilar na mandibula seria um erro silencioso.
     const target = state.pickTarget
-    const wantedId = target.startsWith('maxillary') ? state.maxillaId : state.mandibleId
+    const wantedId = pickModelIdFor(target, state)
     const rec = wantedId ? this.meshes.get(wantedId) : null
     if (!rec || !rec.mesh.visible) return
 
@@ -469,9 +478,7 @@ class SceneApi {
 
     // Alvos de ponto unico se desarmam sozinhos; listas continuam armadas para
     // marcar varios pontos em sequencia.
-    if (!['spee', 'wilson', 'occlusalPlane'].includes(target)) {
-      useStore.getState().setPickTarget(null)
-    }
+    if (!isMultiPointKey(target)) useStore.getState().setPickTarget(null)
   }
 
   // -------------------------------------------------------------------------

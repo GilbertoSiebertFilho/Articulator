@@ -9,8 +9,21 @@ import { Button, Empty, Row, Section, Toggle } from './kit'
 const ROLE_LABEL: Record<ModelRole, string> = {
   maxilla: 'Maxila',
   mandible: 'Mandibula',
-  bite: 'Registro de mordida',
+  biteScan: 'Varredura de mordida (articula)',
+  bite: 'Registro excursivo (mesma malha)',
   unassigned: 'Sem papel',
+}
+
+const ROLE_HINT: Record<ModelRole, string> = {
+  maxilla: 'Arcada superior. Fica fixa; e a referencia de toda a montagem.',
+  mandible: 'Arcada inferior de referencia. E ela que o articulador movimenta.',
+  biteScan:
+    'Varredura feita com o paciente ocluido, capturando as faces vestibulares das duas arcadas. ' +
+    'Serve para ARTICULAR maxila e mandibula.',
+  bite:
+    'A mesma malha mandibular exportada numa posicao excursiva. Serve para LER a trajetoria ' +
+    'condilar do paciente.',
+  unassigned: 'Sem papel definido: este modelo nao participa de nenhum calculo.',
 }
 
 export function ModelsPanel() {
@@ -20,6 +33,7 @@ export function ModelsPanel() {
   const updateModel = useStore((s) => s.updateModel)
   const setRole = useStore((s) => s.setRole)
   const registerBite = useStore((s) => s.registerBite)
+  const articulateWithBiteScan = useStore((s) => s.articulateWithBiteScan)
   const mandibleId = useStore((s) => s.mandibleId)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -110,6 +124,7 @@ export function ModelsPanel() {
                   onChange={(v) => updateModel(m.id, { visible: v })}
                 />
               </Row>
+              <p className="hint">{ROLE_HINT[m.role]}</p>
 
               <label className="opacity">
                 Opacidade
@@ -125,7 +140,12 @@ export function ModelsPanel() {
 
               <Row>
                 {m.role === 'bite' && mandibleId && m.id !== mandibleId && (
-                  <Button onClick={() => void registerBite(m.id)}>Registrar mordida</Button>
+                  <Button onClick={() => void registerBite(m.id)}>Registrar excursao</Button>
+                )}
+                {m.role === 'biteScan' && (
+                  <Button variant="primary" onClick={() => void articulateWithBiteScan(m.id)}>
+                    Articular por esta mordida
+                  </Button>
                 )}
                 <Button variant="ghost" onClick={() => exportPositioned(m.id)}>
                   Exportar posicionado

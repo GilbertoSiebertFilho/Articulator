@@ -13,7 +13,7 @@ de programar as caixas condilares por valores médios de tabela.
 ```
 npm install
 npm run dev       # http://localhost:5173
-npm test          # 48 testes
+npm test          # 52 testes
 npm run build
 ```
 
@@ -46,12 +46,12 @@ sobreviverem a qualquer remontagem.
 
 ## Fluxo de trabalho
 
-1. **Modelos** — arraste os STLs. Os papéis (maxila / mandíbula / registro) são
-   deduzidos do nome do arquivo e podem ser corrigidos. Binário e ASCII, com
-   detecção do fabricante pelo header.
-2. **Montagem** — marque na maxila o ponto incisal e as duas referências
-   posteriores; na mandíbula, o ponto incisal. Ajuste a transferência (triângulo
-   de Bonwill, inclinação do plano oclusal, desvio da linha média) e monte.
+1. **Modelos** — arraste os STLs. Os papéis são deduzidos do nome do arquivo e
+   podem ser corrigidos. Binário e ASCII, com detecção do fabricante pelo header.
+2. **Montagem** — em três passos, nesta ordem:
+   1. **relação intermaxilar** — pôr as arcadas em oclusão uma com a outra;
+   2. **pontos de referência** — ponto incisal e plano oclusal;
+   3. **transferência** — levar o conjunto ao eixo intercondilar.
 3. **Mordidas** — os registros excursivos são detectados automaticamente. Cada
    um vira uma leitura de ICS, ângulo de Bennett e desvio lateral.
 4. **Articulador** — programe as caixas condilares, manualmente ou a partir dos
@@ -60,6 +60,50 @@ sobreviverem a qualquer remontagem.
    milímetros de percurso condilar; movimentos-borda animados.
 6. **Análise** — mapa de contatos, curvas de Spee e Wilson, plano oclusal,
    sobressaliência/sobremordida e envelope de Posselt.
+
+### A ordem do passo 2 importa
+
+Marcar pontos e montar posiciona a **maxila** em relação ao eixo intercondilar;
+a mandíbula apenas acompanha rigidamente. Se as duas arcadas chegaram sem
+relação entre si, montar não inventa uma — e nenhum ponto marcado na maxila vai
+articulá-las.
+
+E elas frequentemente chegam sem relação: exportadores de modelo reapoiam cada
+arcada em Z = 0 com a face oclusal para **cima**, porque é o que serve para
+impressão 3D. As duas ficam deitadas lado a lado. O app mede essa relação e
+diz em que situação o caso está — *articulado*, *atravessando*, *inconsistente*,
+*afastado* ou *sem sobreposição* — antes de deixar seguir para a análise.
+
+### Os dois sentidos de "mordida"
+
+Os scanners chamam de mordida duas coisas que pedem tratamentos opostos:
+
+| Papel no app | O que é | Para que serve |
+|---|---|---|
+| **Varredura de mordida** | Varredura vestibular com o paciente ocluído, capturando as duas arcadas de uma vez. Malha própria. | **Articular** maxila e mandíbula |
+| **Registro excursivo** | A mesma malha mandibular exportada noutra posição. | **Ler** a trajetória condilar do paciente |
+
+O app distingue as duas pela contagem de vértices: malha idêntica à da
+mandíbula é registro excursivo; malha diferente é varredura de mordida.
+
+### Articular pela varredura de mordida
+
+Cada arcada é registrada contra a mordida; a composição das duas poses dá a
+relação intermaxilar (`mandíbula → mordida → maxila`). A maxila não se move.
+
+Dois caminhos, e a diferença entre eles foi **medida**, não suposta
+(`src/core/bite-scan.test.ts` monta uma mordida vestibular sintética a partir do
+caso A, com oclusão conhecida, e mede o erro de recuperação):
+
+- **Pontos homólogos** (3 ou mais por arcada) — o caminho confiável, e o que os
+  CADs odontológicos usam. Com marcação de ±0,5 mm, recupera a oclusão com erro
+  máximo de ponto abaixo de 2 mm; com pares exatos, 0,001 mm.
+- **Busca automática** — só acerta quando a mordida já chega perto das arcadas.
+  Com sobreposição parcial o ICP tem bacia de atração pequena: mesmo partindo da
+  rotação **correta**, um erro de translação de 11 mm já o faz assentar num
+  mínimo local (0,35 de sobreposição contra 0,68 possíveis). Por isso o
+  resultado passa por um critério de qualidade e, se o encaixe for fraco,
+  **nada é movido**.
 
 ## Modelo cinemático
 
@@ -104,16 +148,21 @@ semiajustável e só fica relevante com ISS grande.
 
 ## Registro entre malhas
 
-Três caminhos, do mais preciso ao mais genérico:
+Quatro caminhos, do mais preciso ao mais genérico:
 
 1. **Correspondência exata** — quando o scanner exporta a mesma malha em várias
    posições de mordida, os vértices são os mesmos na mesma ordem. Kabsch por
    quatérnions (método de Horn) recupera a transformação com resíduo no nível do
    arredondamento de float32. Nos exemplos testados: 667.857 vértices
    correspondentes, RMS de 0,006 mm.
-2. **Pontos homólogos** — 3 ou mais pares marcados pelo usuário.
+2. **Pontos homólogos** — 3 ou mais pares marcados pelo usuário, seguidos de
+   refino grosso-para-fino.
 3. **ICP ponto-a-plano** com corte de outliers, para refinar um alinhamento já
    próximo.
+4. **Busca global multi-hipótese** — triagem de dezenas de poses de partida
+   seguida de refino nos finalistas. Pontuada por **fração de sobreposição**, não
+   por resíduo: com malhas que se cobrem parcialmente, um encaixe minúsculo tem
+   resíduo minúsculo e venceria por RMS.
 
 Mais o **assentamento**: raycast na vertical do articulador que calcula, em uma
 passada, o deslocamento até o primeiro contato — inclusive negativo, quando os
@@ -154,16 +203,18 @@ como achado clínico.
 
 ```
 src/
-├── core/            lógica pura, sem three.js e sem React — testável isolada
+├── core/            lógica pura, sem React — testável isolada
 │   ├── linalg.ts        Kabsch/Horn, Jacobi, ajuste de plano e circunferência
 │   ├── stl.ts           leitura e escrita de STL binário e ASCII
 │   ├── mesh.ts          normais suavizadas preservando índice dos vértices
 │   ├── articulator.ts   cinemática, guias, movimentos-borda, leitura dos registros
 │   ├── mounting.ts      transferência por arco facial / valores médios
 │   ├── registration.ts  correspondência exata, pontos homólogos, ICP
+│   ├── articulation.ts  diagnóstico da relação intermaxilar, qualidade do encaixe
+│   ├── geom-engine.ts   BVH, campo de distâncias, assentamento, busca global
 │   ├── occlusion.ts     rampa de cores, agrupamento de contatos, relatório
 │   └── analysis.ts      plano oclusal, Spee, Wilson, Posselt, overjet/overbite
-├── workers/         BVH, ICP, mapa de contatos e assentamento fora da UI
+├── workers/         invólucro de mensagens sobre o motor de geometria
 ├── state/           store (zustand) + hooks memoizados dos valores derivados
 ├── scene/           three.js imperativo: modelos, articulador, trajetórias
 └── ui/              painéis
@@ -175,6 +226,13 @@ Duas decisões que valem explicação:
 vértice do array de posições; indexar quebraria essa correspondência 1:1. A
 suavização das normais solda os vértices apenas para *somar* as normais e
 escreve o resultado de volta na malha não indexada.
+
+**O motor de geometria vive fora do worker.** As mesmas operações precisam rodar
+na thread principal quando o ambiente não deixa criar o worker — uma página sob
+CSP que bloqueie `blob:`, ou um HTML aberto do disco. O cliente sonda o worker
+com um `ping` na inicialização (falha de CSP aparece como evento de erro
+assíncrono, não como exceção no construtor) e cai para o mesmo motor em blocos
+que devolvem o controle ao event loop.
 
 **Os valores derivados vêm de hooks, não de seletores.** O zustand v5 compara os
 retornos do seletor por identidade. Um seletor que monta um objeto novo a cada
@@ -195,7 +253,19 @@ samples/caseB-bite-1.stl      excursão 1
 samples/caseB-bite-2.stl      excursão 2
 ```
 
-Sem eles, `src/core/samples.test.ts` é pulado em vez de falhar.
+Sem eles, `src/core/samples.test.ts` e `src/core/bite-scan.test.ts` são pulados
+em vez de falharem. O teste da varredura de mordida **gera a própria mordida
+sintética** a partir do caso A, com oclusão conhecida — não precisa de arquivo
+extra.
+
+## Publicar como página autocontida
+
+```
+npm run artifact     # gera dist-single/artifact.html (~980 KB, tudo embutido)
+```
+
+O worker de geometria é importado com `?worker&inline` e vai embutido no bundle.
+`scripts/make-artifact.mjs` valida que nada no bundle aponta para host externo.
 
 ## Limitações
 
@@ -206,5 +276,9 @@ Sem eles, `src/core/samples.test.ts` é pulado em vez de falhar.
   formato individual da concavidade palatina.
 - O modelo é rígido e puramente geométrico: não há disco articular,
   complacência de tecido, nem deformação mandibular.
+- A busca automática de alinhamento pela mordida só resolve casos em que a
+  varredura já chega próxima das arcadas. Fora disso, use os pontos homólogos —
+  o limite está medido em `src/core/bite-scan.test.ts`, não estimado.
+- O assentamento vertical não corrige rotação nem posição ântero-posterior.
 - Ferramenta de estudo e planejamento. Não é dispositivo médico e não substitui
   avaliação clínica.

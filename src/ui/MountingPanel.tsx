@@ -1,6 +1,15 @@
 /**
- * Montagem no articulador: marcacao dos pontos de referencia, transferencia
- * por arco facial / valores medios e assentamento dos modelos.
+ * Montagem no articulador, na ordem em que as coisas precisam acontecer:
+ *
+ *   1. relacao intermaxilar — pôr as duas arcadas em oclusao uma com a outra
+ *   2. pontos de referencia — onde estao o ponto incisal e o plano oclusal
+ *   3. transferencia        — levar o conjunto ao eixo intercondilar
+ *
+ * A ordem importa e nao e obvia. Marcar pontos e montar posiciona a MAXILA em
+ * relacao ao eixo intercondilar; a mandibula so acompanha rigidamente. Se as
+ * duas arcadas chegaram sem relacao entre si — o que e comum, porque
+ * exportadores reapoiam cada uma no proprio plano —, montar nao inventa uma. O
+ * passo 1 tem de vir antes.
  */
 
 import { useStore, type SinglePointKey } from '../state/store'
@@ -52,8 +61,6 @@ export function MountingPanel() {
   const mounting = useStore((s) => s.mounting)
   const setMounting = useStore((s) => s.setMounting)
   const applyMounting = useStore((s) => s.applyMounting)
-  const seatModels = useStore((s) => s.seatModels)
-  const registerByIcp = useStore((s) => s.registerByIcp)
   const mounted = useStore((s) => s.mounted)
   const maxillaId = useStore((s) => s.maxillaId)
   const mandibleId = useStore((s) => s.mandibleId)
@@ -101,8 +108,10 @@ export function MountingPanel() {
 
   return (
     <>
+      <ArticulationSection />
+
       <Section
-        title="1. Pontos de referencia"
+        title="2. Pontos de referencia"
         hint="Marque na maxila os tres pontos que definem o plano oclusal e a linha media. Na mandibula, o ponto incisal — e ele que a guia incisal comanda."
       >
         {!maxillaId && <Empty>Defina um modelo como MAXILA na aba Modelos.</Empty>}
@@ -110,10 +119,14 @@ export function MountingPanel() {
         <hr />
         {!mandibleId && <Empty>Defina um modelo como MANDIBULA na aba Modelos.</Empty>}
         {MANDIBULAR_PICKS.map(renderPick)}
+        <p className="hint">
+          Estes pontos posicionam o conjunto em relacao ao eixo intercondilar. Eles NAO
+          articulam as arcadas uma com a outra — isso e o passo 1.
+        </p>
       </Section>
 
       <Section
-        title="2. Transferencia (arco facial / valores medios)"
+        title="3. Transferencia (arco facial / valores medios)"
         hint="Os valores medios abaixo reproduzem a montagem por valores medios. Com arco facial, substitua pelos numeros medidos no paciente."
       >
         <Slider
@@ -174,40 +187,245 @@ export function MountingPanel() {
         </Row>
         {!maxReady && <Empty>Marque os tres pontos maxilares para habilitar a montagem.</Empty>}
       </Section>
+    </>
+  )
+}
 
-      <Section
-        title="3. Relacao intermaxilar"
-        defaultOpen={false}
-        hint="Se os STLs vieram sem registro de mordida do scanner, use estas ferramentas para estabelecer a relacao entre as arcadas."
-      >
-        <Row>
-          <Button
-            disabled={!maxillaId || !mandibleId}
-            onClick={() => void seatModels()}
-            title="Aproxima a mandibula ao longo da vertical ate o primeiro contato"
-          >
-            Assentar ate o primeiro contato
-          </Button>
-        </Row>
-        <p className="hint">
-          Busca binaria na elevacao da mandibula ate a folga minima chegar a zero. Serve
-          para casos como os modelos exportados com bases independentes, em que cada arcada
-          vem apoiada no proprio plano.
-        </p>
-        <Row>
-          <Button
-            disabled={!maxillaId || !mandibleId}
-            onClick={() => mandibleId && maxillaId && void registerByIcp(mandibleId, maxillaId)}
-            title="Refina o alinhamento atual da mandibula contra a maxila"
-          >
-            Refinar por ICP
-          </Button>
-        </Row>
-        <p className="hint">
-          ICP ponto-a-plano com corte de outliers. Refina um alinhamento ja proximo — nao
-          substitui um registro de mordida clinico.
-        </p>
-      </Section>
+// ---------------------------------------------------------------------------
+
+/**
+ * Passo 1: pôr as duas arcadas em relacao uma com a outra.
+ *
+ * Mostra o diagnostico medido — nao uma suposicao — e oferece os tres caminhos,
+ * do mais confiavel ao mais aproximado: varredura de mordida, refino por ICP e
+ * assentamento vertical.
+ */
+function ArticulationSection() {
+  const models = useStore((s) => s.models)
+  const maxillaId = useStore((s) => s.maxillaId)
+  const mandibleId = useStore((s) => s.mandibleId)
+  const articulation = useStore((s) => s.articulation)
+  const busy = useStore((s) => s.busy)
+  const articulateWithBiteScan = useStore((s) => s.articulateWithBiteScan)
+  const checkArticulation = useStore((s) => s.checkArticulation)
+  const seatModels = useStore((s) => s.seatModels)
+  const registerByIcp = useStore((s) => s.registerByIcp)
+
+  const scans = models.filter((m) => m.role === 'biteScan')
+  const ready = !!maxillaId && !!mandibleId
+  const tone =
+    articulation?.status === 'articulado'
+      ? 'ok'
+      : articulation
+        ? 'bad'
+        : 'neutral'
+
+  return (
+    <Section
+      title="1. Relacao intermaxilar"
+      hint="Antes de qualquer coisa: as duas arcadas precisam estar ocluidas uma com a outra. Scanners costumam exportar cada modelo apoiado no proprio plano, com a face oclusal para cima — nesse estado eles nao tem relacao nenhuma."
+    >
+      {!ready && <Empty>Defina a MAXILA e a MANDIBULA na aba Modelos.</Empty>}
+
+      {ready && (
+        <>
+          <Row>
+            <Button onClick={() => void checkArticulation()} disabled={!!busy}>
+              Verificar relacao
+            </Button>
+          </Row>
+
+          {articulation && (
+            <>
+              <p className={`callout ${tone === 'ok' ? 'ok' : 'bad'}`}>
+                <strong>{articulation.titulo}.</strong> {articulation.detalhe}
+              </p>
+              <div className="stats">
+                <Stat
+                  label="Folga minima"
+                  value={`${articulation.stats.min.toFixed(2)} mm`}
+                  tone={articulation.stats.min < -1 ? 'bad' : 'neutral'}
+                />
+                <Stat
+                  label="Folga mediana"
+                  value={`${articulation.stats.median.toFixed(2)} mm`}
+                  tone={tone === 'ok' ? 'ok' : 'warn'}
+                />
+                <Stat
+                  label="Pontos penetrando"
+                  value={`${articulation.stats.matched > 0 ? ((articulation.stats.penetrating / articulation.stats.matched) * 100).toFixed(0) : 0}%`}
+                  tone={
+                    articulation.stats.matched > 0 &&
+                    articulation.stats.penetrating / articulation.stats.matched > 0.35
+                      ? 'bad'
+                      : 'ok'
+                  }
+                />
+                <Stat
+                  label="Pontos encostando"
+                  value={String(articulation.stats.touching)}
+                />
+              </div>
+            </>
+          )}
+        </>
+      )}
+
+      <hr />
+
+      <strong>Articular pela varredura de mordida</strong>
+      <p className="hint">
+        Cada arcada e registrada contra a mordida por busca global — nao exige que os STLs
+        cheguem em posicoes parecidas. A composicao das duas poses da a relacao intermaxilar.
+        A maxila nao se move: quem vai ao lugar e a mandibula.
+      </p>
+      {scans.length === 0 ? (
+        <Empty>
+          Nenhum modelo marcado como "Varredura de mordida". Carregue o STL da mordida e
+          escolha esse papel para ele na aba Modelos.
+        </Empty>
+      ) : (
+        scans.map((scan) => (
+          <Row key={scan.id}>
+            <span className="candidate-name">{scan.name}</span>
+            <Button
+              variant="primary"
+              disabled={!ready || !!busy}
+              onClick={() => void articulateWithBiteScan(scan.id)}
+            >
+              Articular
+            </Button>
+          </Row>
+        ))
+      )}
+
+      {scans.length > 0 && <BiteLandmarkPairs />}
+
+      <hr />
+
+      <strong>Ajustes finos</strong>
+      <Row>
+        <Button
+          disabled={!ready || !!busy}
+          onClick={() => mandibleId && maxillaId && void registerByIcp(mandibleId, maxillaId)}
+          title="Refina o alinhamento atual da mandibula contra a maxila"
+        >
+          Refinar por ICP
+        </Button>
+        <Button
+          disabled={!ready || !!busy}
+          onClick={() => void seatModels()}
+          title="Aproxima a mandibula na vertical ate o primeiro contato"
+        >
+          Assentar ate o primeiro contato
+        </Button>
+      </Row>
+      <p className="hint">
+        O ICP refina um alinhamento JA proximo — nao conserta arcadas sem relacao nenhuma. O
+        assentamento so desloca na vertical, ate o primeiro contato; nao corrige rotacao nem
+        posicao antero-posterior. Nenhum dos dois substitui um registro de mordida clinico.
+      </p>
+    </Section>
+  )
+}
+
+// ---------------------------------------------------------------------------
+
+/**
+ * Alinhamento por pontos homologos: o caminho confiavel.
+ *
+ * A busca automatica so acerta quando a mordida ja chega perto das arcadas. Com
+ * malhas que se cobrem apenas em parte — que e o caso de uma mordida vestibular
+ * — o ICP tem bacia de atracao pequena e assenta num minimo local. Tres pontos
+ * marcados resolvem isso, e e o que os CADs odontologicos fazem.
+ */
+function BiteLandmarkPairs() {
+  const landmarks = useStore((s) => s.landmarks)
+  const pickTarget = useStore((s) => s.pickTarget)
+  const setPickTarget = useStore((s) => s.setPickTarget)
+  const clearLandmark = useStore((s) => s.clearLandmark)
+  const alignBiteByLandmarks = useStore((s) => s.alignBiteByLandmarks)
+  const busy = useStore((s) => s.busy)
+
+  const groups = [
+    { arch: 'biteMaxillaArch', scan: 'biteMaxillaScan', label: 'Maxila' },
+    { arch: 'biteMandibleArch', scan: 'biteMandibleScan', label: 'Mandibula' },
+  ] as const
+
+  const ready = groups.every(
+    (g) =>
+      landmarks[g.arch].length >= 3 && landmarks[g.arch].length === landmarks[g.scan].length,
+  )
+
+  return (
+    <>
+      <hr />
+      <strong>Alinhar por pontos homologos</strong>
+      <p className="hint">
+        Para cada arcada, marque 3 ou mais pontos bem espalhados e faceis de reconhecer —
+        pontas de cuspide, angulos incisais — e depois os MESMOS pontos, na mesma ordem, sobre
+        a varredura de mordida. Os pontos na arcada aparecem em verde; os na mordida, em
+        laranja.
+      </p>
+
+      {groups.map((g) => {
+        const nArch = landmarks[g.arch].length
+        const nScan = landmarks[g.scan].length
+        const balanced = nArch === nScan
+        return (
+          <div key={g.label} className={`pick ${balanced && nArch >= 3 ? 'set' : ''}`}>
+            <div className="pick-head">
+              <span className="pick-dot" />
+              <div>
+                <strong>{g.label} ↔ mordida</strong>
+                <p className="hint">
+                  {nArch} na arcada · {nScan} na mordida
+                  {!balanced && ' — as contagens precisam ser iguais'}
+                </p>
+              </div>
+            </div>
+            <Row>
+              <Button
+                variant={pickTarget === g.arch ? 'primary' : 'default'}
+                active={pickTarget === g.arch}
+                onClick={() => setPickTarget(pickTarget === g.arch ? null : g.arch)}
+              >
+                {pickTarget === g.arch ? `Clique na ${g.label.toLowerCase()}…` : `Marcar na ${g.label.toLowerCase()}`}
+              </Button>
+              <Button
+                variant={pickTarget === g.scan ? 'primary' : 'default'}
+                active={pickTarget === g.scan}
+                onClick={() => setPickTarget(pickTarget === g.scan ? null : g.scan)}
+              >
+                {pickTarget === g.scan ? 'Clique na mordida…' : 'Marcar na mordida'}
+              </Button>
+              {(nArch > 0 || nScan > 0) && (
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    clearLandmark(g.arch)
+                    clearLandmark(g.scan)
+                  }}
+                >
+                  Limpar
+                </Button>
+              )}
+            </Row>
+          </div>
+        )
+      })}
+
+      <Row>
+        <Button variant="primary" disabled={!ready || !!busy} onClick={() => void alignBiteByLandmarks()}>
+          Alinhar pelos pontos marcados
+        </Button>
+      </Row>
+      {!ready && (
+        <Empty>
+          Faltam pontos: sao necessarios ao menos 3 pares por arcada, com o mesmo numero dos
+          dois lados.
+        </Empty>
+      )}
     </>
   )
 }
