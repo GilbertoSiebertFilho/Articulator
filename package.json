@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit false --emitDeclarationOnly false --pretty",
     "test": "vitest run",
-    "build:single": "SINGLE_FILE=1 tsc -b && SINGLE_FILE=1 vite build",
+    "build:single": "tsc -b && vite build --mode single",
     "artifact": "npm run build:single && node scripts/make-artifact.mjs"
   },
   "dependencies": {
@@ -30,5 +30,8 @@
     "vite": "^7.1.13",
     "vite-plugin-singlefile": "^2.3.3",
     "vitest": "^4.1.10"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
