@@ -11,11 +11,12 @@ window.addEventListener('keydown', (e) => {
   }
 })
 
-// Em desenvolvimento, o store fica acessivel no console do navegador — util
-// para inspecionar o caso e para automacao de testes de ponta a ponta.
-if (import.meta.env.DEV) {
-  ;(window as unknown as Record<string, unknown>).__articulador = useStore
-}
+// O store fica acessivel no console do navegador como `__articulador`. Serve
+// para inspecionar o caso, roteirizar tarefas repetitivas e automatizar testes
+// de ponta a ponta. Exposto tambem em producao de proposito: o app e inteiramente
+// local, nao ha servidor nem credencial atras dele, e os testes so valem se
+// exercitarem o mesmo build que e publicado.
+;(window as unknown as Record<string, unknown>).__articulador = useStore
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

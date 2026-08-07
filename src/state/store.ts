@@ -674,6 +674,20 @@ export const selectMandible = (s: AppState) => s.models.find((m) => m.id === s.m
 
 // ---------------------------------------------------------------------------
 
+// Se o ambiente nao permitir criar o Web Worker, o motor de geometria cai para
+// a thread principal. Continua funcionando; so fica mais lento e a interface
+// engasga durante os calculos longos. O usuario merece saber por que.
+geomWorker.onFallback = (reason) => {
+  useStore
+    .getState()
+    .pushLog(
+      'warn',
+      `Web Worker indisponivel (${reason}). Os calculos de geometria vao rodar na thread ` +
+        `principal: tudo funciona, mas o mapa de contatos fica mais lento e a interface ` +
+        `pode engasgar enquanto ele roda.`,
+    )
+}
+
 function guessRole(name: string, existing: ModelEntry[]): ModelRole {
   const n = name.toLowerCase()
   const hasMaxilla = existing.some((m) => m.role === 'maxilla')

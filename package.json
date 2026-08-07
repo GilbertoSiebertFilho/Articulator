@@ -9,7 +9,9 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit false --emitDeclarationOnly false --pretty",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:single": "SINGLE_FILE=1 tsc -b && SINGLE_FILE=1 vite build",
+    "artifact": "npm run build:single && node scripts/make-artifact.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -26,6 +28,7 @@
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "^5.6.3",
     "vite": "^7.1.13",
+    "vite-plugin-singlefile": "^2.3.3",
     "vitest": "^4.1.10"
   }
 }
