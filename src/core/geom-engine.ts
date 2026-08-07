@@ -63,17 +63,36 @@ export interface IcpSummary {
   converged: boolean
 }
 
+/**
+ * Ate onde o SINAL da distancia pode ser levado a serio, em mm.
+ *
+ * Malhas de scanner intraoral sao superficies ABERTAS, nao solidos fechados. O
+ * sinal vem da normal do triangulo mais proximo, e isso so quer dizer algo
+ * quando o ponto esta perto da superficie. Longe dela, "atras da normal" nao
+ * significa "dentro de coisa nenhuma" — num caso real de paciente esta medida
+ * chegou a acusar 21% dos pontos penetrando ate 14,9 mm numa relacao cuja folga
+ * real era de 0,35 mm.
+ */
+const SIGN_TRUST_MM = 1.5
+
 export interface RelationshipStats {
   /** Pontos amostrados na fonte. */
   samples: number
   /** Quantos acharam superficie do alvo dentro do raio de busca. */
   matched: number
-  /** Quantos penetram o alvo (distancia com sinal negativa). */
+  /**
+   * Quantos penetram o alvo DE VERDADE: sinal negativo e a menos de
+   * `SIGN_TRUST_MM` da superficie, onde o sinal ainda e confiavel.
+   */
   penetrating: number
-  /** Quantos estao a 0,2 mm ou menos da superficie, de um lado ou do outro. */
+  /** Quantos estao a 0,3 mm ou menos da superficie, de um lado ou do outro. */
   touching: number
-  /** Menor distancia com sinal, mm. */
+  /** Menor distancia com sinal dentro da faixa em que o sinal vale, mm. */
   min: number
+  /** Menor distancia ABSOLUTA a superficie, mm. Nao depende de sinal nenhum. */
+  minUnsigned: number
+  /** Fracao dos pontos a menos de 1 mm da outra arcada. */
+  nearFraction: number
   /** 5o percentil das distancias com sinal, mm. */
   p05: number
   /** Mediana das distancias com sinal, mm. */
@@ -306,7 +325,8 @@ export class GeomEngine {
       const hit = this.closestSigned(target, local, maxDistance)
       if (hit) {
         signed.push(hit.signed)
-        if (hit.signed < 0) penetrating++
+        // Só conta como penetracao onde o sinal ainda e confiavel.
+        if (hit.signed < 0 && hit.distance <= SIGN_TRUST_MM) penetrating++
       }
       if (onChunk && samples % 1000 === 0) await onChunk(samples, sampleSize)
     }
@@ -315,13 +335,23 @@ export class GeomEngine {
     const at = (q: number) =>
       signed.length ? signed[Math.min(signed.length - 1, Math.floor(signed.length * q))] : NaN
 
+    // Spread com dezenas de milhares de argumentos estoura a pilha; laco.
+    const absolutos = signed.map(Math.abs)
+    let minAbs = Infinity
+    for (const d of absolutos) if (d < minAbs) minAbs = d
+
     return {
       samples,
       matched: signed.length,
       penetrating,
-      // Dentro do raio de busca mas praticamente encostando.
-      touching: signed.filter((d) => Math.abs(d) <= 0.2).length,
+      // Encostando: 0,3 mm cobre a folga residual tipica de um registro de
+      // mordida de scanner, que raramente fecha em zero absoluto.
+      touching: absolutos.filter((d) => d <= 0.3).length,
       min: signed.length ? signed[0] : NaN,
+      minUnsigned: absolutos.length ? minAbs : NaN,
+      nearFraction: absolutos.length
+        ? absolutos.filter((d) => d <= 1).length / absolutos.length
+        : 0,
       p05: at(0.05),
       median: at(0.5),
       maxDistance,
@@ -418,15 +448,15 @@ export class GeomEngine {
     // ---- refino grosso-para-fino nos finalistas ---------------------------
     const schedule = refineSchedule(span)
 
+    // A pose RECEBIDA e sempre finalista, mesmo que a triagem a classifique
+    // mal. Quando o scanner ja exporta tudo num referencial comum — o caso mais
+    // comum na pratica — ela e a resposta certa, e uma triagem grosseira pode
+    // deixa-la de fora por causa de um ICP curto e largo demais.
+    const semear = triage.slice(0, Math.max(1, finalists))
+    if (!semear.some((c) => c.index === 0)) semear.unshift(triage.find((c) => c.index === 0)!)
+
     let best: GlobalRegisterResult | null = null
-    for (const cand of triage.slice(0, Math.max(1, finalists))) {
-      let m = cand.matrix
-      let converged = false
-      for (const step of schedule) {
-        const r = await this.runBatchedIcp(source.positions, closest, m, step, trimRatio, onChunk)
-        m = r.matrix
-        converged = r.converged
-      }
+    const considerar = (m: Mat4, hypothesis: number, converged: boolean) => {
       const s = score(m, inlierDistance)
       if (
         !best ||
@@ -437,23 +467,33 @@ export class GeomEngine {
           matrix: m,
           inlierFraction: s.inlierFraction,
           rmsd: s.rmsd,
-          hypothesis: cand.index,
+          hypothesis,
           hypothesesTried: hypotheses.length,
           converged,
         }
       }
     }
 
-    return (
-      best ?? {
-        matrix: initial,
-        inlierFraction: 0,
-        rmsd: Infinity,
-        hypothesis: -1,
-        hypothesesTried: hypotheses.length,
-        converged: false,
+    for (const cand of semear) {
+      let m = cand.matrix
+      let converged = false
+      for (const step of schedule) {
+        const r = await this.runBatchedIcp(source.positions, closest, m, step, trimRatio, onChunk)
+        m = r.matrix
+        converged = r.converged
       }
-    )
+      considerar(m, cand.index, converged)
+    }
+
+    // Rede de seguranca: a pose de entrada, SEM refino nenhum, tambem disputa.
+    //
+    // Sem isto a busca pode devolver um encaixe pior do que o que recebeu — foi
+    // o que aconteceu com dados reais de paciente, em que uma hipotese invertida
+    // de 178 graus venceu a triagem e o resultado ficou abaixo da propria
+    // identidade. Uma busca que piora o estado e pior que busca nenhuma.
+    considerar(initial, -1, false)
+
+    return best!
   }
 
   /**

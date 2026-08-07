@@ -632,14 +632,19 @@ export const useStore = create<AppState>((set, get) => ({
       return s.pushLog('error', 'A varredura de mordida precisa ser um terceiro modelo.')
     }
 
-    set({ busy: { label: 'Procurando a maxila na mordida', progress: 0.05 } })
+    set({ busy: { label: 'Registrando a maxila na mordida', progress: 0.05 } })
     try {
-      // Identidade como ponto de partida: se o scanner ja exportou tudo no
-      // mesmo referencial, essa hipotese vence de imediato.
-      const toMaxilla = await geomWorker.globalRegister(scan.id, maxilla.id, IDENTITY4())
-      set({ busy: { label: 'Procurando a mandibula na mordida', progress: 0.5 } })
-      const toMandible = await geomWorker.globalRegister(scan.id, mandible.id, IDENTITY4())
-      await applyBiteAlignment(get, set, scan, maxilla, mandible, toMaxilla, toMandible, 'automatico')
+      const toMaxilla = await fitScanToArch(scan.id, maxilla.id, (p, label) =>
+        set({ busy: { label, progress: p * 0.5 } }),
+      )
+      const toMandible = await fitScanToArch(scan.id, mandible.id, (p, label) =>
+        set({ busy: { label, progress: 0.5 + p * 0.5 } }),
+      )
+      const metodo =
+        toMaxilla.viaBusca || toMandible.viaBusca
+          ? 'busca automatica'
+          : 'refino a partir do referencial do scanner'
+      await applyBiteAlignment(get, set, scan, maxilla, mandible, toMaxilla, toMandible, metodo)
     } catch (err) {
       s.pushLog('error', err instanceof Error ? err.message : String(err))
     } finally {
@@ -989,6 +994,39 @@ geomWorker.onFallback = (reason) => {
 }
 
 /**
+ * Encaixa a varredura de mordida numa arcada, tentando o caminho barato antes
+ * do caro.
+ *
+ * A ordem importa e vem da pratica: a maioria dos scanners exporta as duas
+ * arcadas e a mordida NUM REFERENCIAL COMUM. Nesses casos a posicao em que os
+ * arquivos chegaram ja e quase a resposta, e um refino local resolve em
+ * decimos de milimetro. Sair direto para a busca global e pior que inutil —
+ * ela varre dezenas de poses e pode assentar numa inversao de 180 graus que
+ * pontua abaixo do proprio ponto de partida.
+ *
+ * A busca global so entra quando o refino local nao chega a um encaixe
+ * aceitavel, e mesmo assim so vence se pontuar melhor.
+ */
+async function fitScanToArch(
+  scanId: string,
+  archId: string,
+  onProgress: (fracao: number, label: string) => void,
+): Promise<{ matrix: Mat4; inlierFraction: number; rmsd: number; viaBusca: boolean }> {
+  onProgress(0.1, 'Refinando o encaixe na mordida')
+  const refino = await geomWorker.refineRegistration(scanId, archId, IDENTITY4())
+  if (judgeBiteFit('', refino.inlierFraction, refino.rmsd).nivel === 'bom') {
+    return { ...refino, viaBusca: false }
+  }
+
+  onProgress(0.5, 'Encaixe fraco: procurando a arcada na mordida')
+  const busca = await geomWorker.globalRegister(scanId, archId, IDENTITY4())
+  const buscaVence =
+    busca.inlierFraction > refino.inlierFraction + 1e-6 ||
+    (Math.abs(busca.inlierFraction - refino.inlierFraction) <= 1e-6 && busca.rmsd < refino.rmsd)
+  return buscaVence ? { ...busca, viaBusca: true } : { ...refino, viaBusca: false }
+}
+
+/**
  * Aplica o resultado de um alinhamento pela mordida — comum aos dois caminhos,
  * o automatico e o por pontos homologos.
  *
@@ -1082,7 +1120,10 @@ function guessRole(name: string, positionCount: number, existing: ModelEntry[]):
   // noutra posicao, ou seja, um registro excursivo — nao uma varredura nova.
   const sameMeshAsMandible = !!mandible && mandible.positions.length === positionCount
 
-  if (/upper|maxill|superior|\bsup\b|\bmax\b/.test(n) && !maxilla) return 'maxilla'
+  // Ingles e portugues: o arquivo chega com o nome que o scanner deu ou com o
+  // que o usuario escolheu. "maxil" cobre maxillary e maxila; "mandib" cobre
+  // mandibular e mandibula.
+  if (/upper|maxil|superior|\bsup\b|\bmax\b/.test(n) && !maxilla) return 'maxilla'
 
   if (/lower|mandib|inferior|\binf\b|\bmand\b/.test(n)) {
     if (!mandible) return 'mandible'

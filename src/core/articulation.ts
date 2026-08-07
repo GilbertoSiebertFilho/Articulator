@@ -64,10 +64,9 @@ export interface ArticulationDiagnosis {
  * no seu proprio plano.
  */
 export function diagnoseArticulation(stats: RelationshipStats): ArticulationDiagnosis {
-  const { samples, matched, penetrating, touching, median, p05, min } = stats
+  const { samples, matched, penetrating, touching, median, minUnsigned, nearFraction } = stats
   const matchedFraction = samples > 0 ? matched / samples : 0
   const penetratingFraction = matched > 0 ? penetrating / matched : 0
-  const touchingFraction = matched > 0 ? touching / matched : 0
 
   // Quase nenhum ponto encontrou a outra arcada dentro do raio de busca: elas
   // estao longe uma da outra no espaco.
@@ -84,45 +83,54 @@ export function diagnoseArticulation(stats: RelationshipStats): ArticulationDiag
     }
   }
 
-  // Metade ou mais da malha atravessando a outra, e fundo: isso nao acontece em
-  // boca. E a assinatura de dois modelos reapoiados cada um no proprio plano.
-  if (penetratingFraction > 0.35 && min < -2) {
+  // Interferencia real: muita superficie atravessando a outra POR POUCO — que e
+  // a unica faixa em que o sinal da distancia significa alguma coisa numa malha
+  // de scanner, que e uma superficie aberta e nao um solido.
+  if (penetratingFraction > 0.15) {
     return {
       status: 'atravessando',
       titulo: 'As arcadas se atravessam',
       detalhe:
-        `${(penetratingFraction * 100).toFixed(0)}% dos pontos amostrados estao DENTRO da ` +
-        `maxila, chegando a ${(-min).toFixed(1)} mm de profundidade. Sobreposicao assim nao ` +
-        `existe em boca: os modelos provavelmente foram exportados cada um apoiado no proprio ` +
-        `plano, com a face oclusal para cima. Use o registro de mordida para articula-los.`,
+        `${(penetratingFraction * 100).toFixed(0)}% dos pontos amostrados estao do lado de ` +
+        `DENTRO da superficie maxilar. Sobreposicao assim nao existe em boca: os modelos ` +
+        `provavelmente foram exportados cada um apoiado no proprio plano, com a face oclusal ` +
+        `para cima. Use o registro de mordida para articula-los.`,
       utilizavel: false,
       stats,
     }
   }
 
-  // Relacao plausivel: alguns pontos encostando, mediana a poucos milimetros.
-  if (touchingFraction > 0.002 && median > -0.5 && median < 8) {
+  // Relacao plausivel. O criterio e a PROXIMIDADE, nao o contato exato: um
+  // registro de mordida de scanner raramente fecha em zero absoluto, e uma
+  // folga residual de alguns decimos de milimetro e o normal, nao a excecao.
+  if (minUnsigned <= 0.6 && nearFraction >= 0.004) {
+    const semContato = touching === 0
     return {
       status: 'articulado',
       titulo: 'Arcadas em relacao intermaxilar',
       detalhe:
-        `Folga mediana de ${median.toFixed(2)} mm e ${touching} ponto(s) amostrado(s) ` +
-        `encostando. A relacao parece valida — siga para a analise oclusal.`,
+        `Folga minima de ${minUnsigned.toFixed(2)} mm e ${(nearFraction * 100).toFixed(1)}% dos ` +
+        `pontos a menos de 1 mm da maxila. A relacao e valida.` +
+        (semContato
+          ? ` Nenhum ponto chega a encostar: o registro deixou uma folga residual, entao a ` +
+            `analise de contatos vai acusar proximidade, nao toque. Se precisar de contatos ` +
+            `reais, use "Assentar ate o primeiro contato".`
+          : ''),
       utilizavel: true,
       stats,
     }
   }
 
-  // Parte penetrando fundo, o grosso longe: a relacao esta torta, nao apenas
+  // Parte penetrando, o grosso longe: a relacao esta torta, nao apenas
   // deslocada na vertical. Assentar nao resolve isso — assentar so translada.
-  if (min < -0.5 && median > 1) {
+  if (penetratingFraction > 0.02 && median > 1) {
     return {
       status: 'misto',
       titulo: 'Relacao inconsistente',
       detalhe:
-        `Regioes isoladas penetram ate ${(-min).toFixed(1)} mm enquanto o grosso da mandibula ` +
-        `esta a ${median.toFixed(1)} mm de distancia. Uma oclusao real nao se comporta assim: ` +
-        `a relacao esta inclinada ou girada, nao apenas deslocada. Assentar nao corrige — ` +
+        `Regioes isoladas atravessam a maxila enquanto o grosso da mandibula esta a ` +
+        `${median.toFixed(1)} mm de distancia. Uma oclusao real nao se comporta assim: a ` +
+        `relacao esta inclinada ou girada, nao apenas deslocada. Assentar nao corrige — ` +
         `refaca o alinhamento pela mordida.`,
       utilizavel: false,
       stats,
@@ -133,9 +141,9 @@ export function diagnoseArticulation(stats: RelationshipStats): ArticulationDiag
     status: 'separado',
     titulo: 'Arcadas afastadas',
     detalhe:
-      `A mandibula esta a ${Math.max(0, p05).toFixed(1)} mm da maxila nos pontos mais proximos ` +
-      `(mediana ${median.toFixed(1)} mm), sem nenhum contato. Falta o registro de mordida, ou ` +
-      `os modelos precisam ser assentados.`,
+      `A mandibula esta a ${minUnsigned.toFixed(1)} mm da maxila no ponto mais proximo ` +
+      `(mediana ${median.toFixed(1)} mm). Falta o registro de mordida, ou os modelos precisam ` +
+      `ser assentados.`,
     utilizavel: false,
     stats,
   }

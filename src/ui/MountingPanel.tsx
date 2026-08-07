@@ -243,10 +243,15 @@ function ArticulationSection() {
                 <strong>{articulation.titulo}.</strong> {articulation.detalhe}
               </p>
               <div className="stats">
+                {/* Distancia SEM sinal. Numa malha de scanner, que e superficie
+                    aberta e nao solido, o sinal so significa alguma coisa bem
+                    perto da superficie — longe dela ele inverte sozinho e
+                    produz "folgas" de dezenas de milimetros negativos que nao
+                    existem. O texto do diagnostico usa esta mesma medida. */}
                 <Stat
                   label="Folga minima"
-                  value={`${articulation.stats.min.toFixed(2)} mm`}
-                  tone={articulation.stats.min < -1 ? 'bad' : 'neutral'}
+                  value={`${articulation.stats.minUnsigned.toFixed(2)} mm`}
+                  tone={articulation.stats.minUnsigned <= 0.6 ? 'ok' : 'neutral'}
                 />
                 <Stat
                   label="Folga mediana"
@@ -258,14 +263,18 @@ function ArticulationSection() {
                   value={`${articulation.stats.matched > 0 ? ((articulation.stats.penetrating / articulation.stats.matched) * 100).toFixed(0) : 0}%`}
                   tone={
                     articulation.stats.matched > 0 &&
-                    articulation.stats.penetrating / articulation.stats.matched > 0.35
+                    articulation.stats.penetrating / articulation.stats.matched > 0.15
                       ? 'bad'
                       : 'ok'
                   }
                 />
+                {/* Quanta superficie chega perto o bastante para ser oclusao, e
+                    nao apenas duas malhas vizinhas. Substitui a contagem de
+                    "encostando", que e zero na maioria dos registros bons. */}
                 <Stat
-                  label="Pontos encostando"
-                  value={String(articulation.stats.touching)}
+                  label="Pontos a menos de 1 mm"
+                  value={`${(articulation.stats.nearFraction * 100).toFixed(1)}%`}
+                  tone={articulation.stats.nearFraction >= 0.004 ? 'ok' : 'warn'}
                 />
               </div>
             </>
