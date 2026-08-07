@@ -1,0 +1,19 @@
+# Normaliza as quebras de linha no repositorio.
+#
+# Sem isto, um clone no Windows converte tudo para CRLF ao gravar e o git passa
+# a ver o projeto inteiro como modificado logo apos o clone. Aqui o repositorio
+# guarda sempre LF; a copia de trabalho fica a criterio de cada sistema.
+* text=auto eol=lf
+
+# Binarios: nunca mexer.
+*.stl binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+
+# Arquivos que precisam de CRLF para funcionar no Windows.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

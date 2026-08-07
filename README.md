@@ -14,8 +14,12 @@ de programar as caixas condilares por valores médios de tabela.
 npm install
 npm run dev       # http://localhost:5173
 npm test          # 64 testes
-npm run build
+npm run build     # saida normal, em dist/
+npm run artifact  # HTML unico autocontido, em dist-single/artifact.html
 ```
+
+Precisa de **Node 20 ou mais novo**. Nao ha servidor nem backend: os STLs sao
+lidos e processados no proprio navegador, e nenhum arquivo sai da maquina.
 
 ---
 
