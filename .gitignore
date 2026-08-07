@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+*.local
+.DS_Store
+
+# Scans de pacientes NAO vao para o repositorio (LGPD / HIPAA).
+# Coloque seus STLs de teste aqui; o app tambem aceita drag & drop.
+samples/
+*.stl
