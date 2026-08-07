@@ -132,6 +132,7 @@ class SceneApi {
     this.buildPaths()
 
     this.renderer.domElement.addEventListener('pointerdown', this.onPointerDown)
+    this.renderer.domElement.addEventListener('pointerup', this.onPointerUp)
     this.resizeObserver = new ResizeObserver(() => this.resize())
     this.resizeObserver.observe(host)
 
@@ -450,9 +451,27 @@ class SceneApi {
   // Marcacao de pontos
   // -------------------------------------------------------------------------
 
+  /**
+   * A marcacao acontece no pointerUP, e so se o ponteiro praticamente nao andou.
+   *
+   * Marcar no pointerdown fazia com que QUALQUER arrasto para girar a camera
+   * plantasse um ponto no pixel onde o arrasto comecou — em silencio, porque a
+   * cena girando e a faixa de instrucao sumindo escondem o que aconteceu.
+   */
+  private pressAt: { x: number; y: number } | null = null
+
   private onPointerDown = (event: PointerEvent) => {
+    if (event.button !== 0) return
+    this.pressAt = { x: event.clientX, y: event.clientY }
+  }
+
+  private onPointerUp = (event: PointerEvent) => {
+    const start = this.pressAt
+    this.pressAt = null
     const state = this.lastState
-    if (!state?.pickTarget || event.button !== 0) return
+    if (!start || !state?.pickTarget || event.button !== 0) return
+    // Limiar de arrasto: acima disso o gesto foi orbita de camera, nao clique.
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
 
     const rect = this.renderer.domElement.getBoundingClientRect()
     const ndc = new THREE.Vector2(
@@ -488,6 +507,7 @@ class SceneApi {
     cancelAnimationFrame(this.frame)
     this.resizeObserver.disconnect()
     this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown)
+    this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp)
     this.controls.dispose()
     for (const rec of this.meshes.values()) {
       rec.mesh.geometry.dispose()

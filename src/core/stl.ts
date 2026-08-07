@@ -63,7 +63,33 @@ function isBinarySTL(buf: ArrayBuffer): boolean {
 }
 
 export function parseSTL(buf: ArrayBuffer): ParsedSTL {
-  return isBinarySTL(buf) ? parseBinarySTL(buf) : parseAsciiSTL(buf)
+  const parsed = isBinarySTL(buf) ? parseBinarySTL(buf) : parseAsciiSTL(buf)
+  validate(parsed)
+  return parsed
+}
+
+/**
+ * Recusa malhas que quebrariam tudo a jusante.
+ *
+ * Uma unica coordenada NaN ou infinita contamina a caixa envolvente, a esfera
+ * envolvente do three.js e a BVH — e o efeito visivel nao e um modelo torto, e
+ * a CENA INTEIRA sumindo, inclusive os modelos bons ja carregados. Melhor
+ * rejeitar o arquivo na porta, com uma mensagem que diga o que ha de errado.
+ */
+function validate(parsed: ParsedSTL): void {
+  if (parsed.triangleCount === 0) {
+    throw new Error('O arquivo nao contem nenhum triangulo.')
+  }
+  const p = parsed.positions
+  for (let i = 0; i < p.length; i++) {
+    if (!Number.isFinite(p[i])) {
+      const tri = Math.floor(i / 9)
+      throw new Error(
+        `Coordenada invalida (${p[i]}) no triangulo ${tri + 1} de ${parsed.triangleCount}. ` +
+          `O arquivo esta corrompido — carrega-lo apagaria a cena inteira.`,
+      )
+    }
+  }
 }
 
 function parseBinarySTL(buf: ArrayBuffer): ParsedSTL {

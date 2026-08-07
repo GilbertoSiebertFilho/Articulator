@@ -17,6 +17,7 @@ import {
   dot,
   kabsch,
   mat4Multiply,
+  norm,
   normalize,
   rad,
   scale,
@@ -100,21 +101,59 @@ export function mountMaxilla(
   const warnings: string[] = []
   const { incisal: I, molarRight: MR, molarLeft: ML } = landmarks
 
-  // ---- referencial local do modelo, definido pelo plano oclusal ------------
-  let n = normalize(cross(sub(MR, I), sub(ML, I)))
-  if (dot(n, n) < 0.5) {
+  // ==== referencial local do modelo ========================================
+  //
+  // As duas bases — a do modelo e a do articulador — precisam ter a MESMA
+  // QUIRALIDADE. Se uma for destra e a outra canhota, a correspondencia pedida
+  // ao Kabsch e uma reflexao; e como o Kabsch por quaternions so devolve
+  // rotacao propria, ele absorve a reflexao como um giro de 180 graus. O modelo
+  // sai montado de cabeca para baixo e com direita e esquerda trocadas, com
+  // residuo praticamente zero — ou seja, sem nenhum sinal de que deu errado.
+  //
+  // Por isso a base local e construida na ordem (post, lateral, n) com
+  // n = post x lateral, que e destra por construcao.
+
+  const planeNormal = cross(sub(MR, I), sub(ML, I))
+  if (norm(planeNormal) < 1e-9) {
     throw new Error(
       'Os tres pontos de referencia sao colineares — nao definem um plano oclusal.',
     )
   }
-  // A normal deve apontar para o corpo da maxila (para cima, no modelo).
-  if (maxillaryBodyHint && dot(n, sub(maxillaryBodyHint, I)) < 0) n = scale(n, -1)
+  const planeUnit = normalize(planeNormal)
 
-  // Direcao posterior no plano oclusal: do ponto incisal ao meio dos molares.
+  // Posterior: do ponto incisal ao meio dos molares, projetado no plano oclusal.
   const molarMid = scale(add(MR, ML), 0.5)
   let post = sub(molarMid, I)
-  post = normalize(sub(post, scale(n, dot(post, n)))) // projeta no plano
-  const lateral = normalize(cross(post, n)) // aponta para um dos lados
+  post = normalize(sub(post, scale(planeUnit, dot(post, planeUnit))))
+
+  // Lateral DIREITA: vem dos rotulos que o usuario marcou, nao de um chute.
+  // Ortogonalizada contra `post` e contra a normal do plano.
+  let lateral = sub(MR, ML)
+  lateral = sub(lateral, scale(planeUnit, dot(lateral, planeUnit)))
+  lateral = sub(lateral, scale(post, dot(lateral, post)))
+  if (norm(lateral) < 1e-9) {
+    throw new Error(
+      'As duas referencias posteriores estao alinhadas com o ponto incisal — nao definem ' +
+        'os lados direito e esquerdo.',
+    )
+  }
+  lateral = normalize(lateral)
+
+  // Superior: fecha a base destra. Sai dos rotulos direita/esquerda, o que
+  // resolve uma ambiguidade que a geometria sozinha nao resolve — de fora, uma
+  // arcada vista por baixo e indistinguivel da mesma arcada espelhada.
+  const n = cross(post, lateral)
+
+  // Conferencia contra o corpo do modelo: se o volume da maxila ficou do lado
+  // INFERIOR do plano oclusal, os rotulos dos molares provavelmente estao
+  // trocados.
+  if (maxillaryBodyHint && dot(n, sub(maxillaryBodyHint, I)) < 0) {
+    warnings.push(
+      'O corpo do modelo ficou abaixo do plano oclusal, o que sugere que as referencias ' +
+        'posteriores DIREITA e ESQUERDA estao trocadas. Confira: a marcacao direita deve ' +
+        'ficar do lado do condilo direito depois de montar.',
+    )
+  }
 
   // Componentes medidas no paciente (preservadas na montagem).
   const comp = (p: Vec3) => {
@@ -124,16 +163,14 @@ export function mountMaxilla(
   const cR = comp(MR)
   const cL = comp(ML)
 
-  // `lateral` pode ter saido apontando para a esquerda do paciente; o molar
-  // DIREITO define o sentido correto.
-  const lateralSign = cR.lat >= cL.lat ? 1 : -1
-
-  // ---- referencial alvo no articulador ------------------------------------
+  // ==== referencial alvo no articulador ====================================
+  // Tambem destro, e na mesma ordem: (postT, lateralT, nT) com
+  // nT = postT x lateralT. +X e a direita do paciente.
   const theta = rad(params.occlusalPlaneAngle)
   // Plano oclusal descendo anteriormente: z = -y * tan(theta).
   const nT: Vec3 = [0, Math.sin(theta), Math.cos(theta)]
   const postT: Vec3 = [0, -Math.cos(theta), Math.sin(theta)]
-  const lateralT: Vec3 = [lateralSign, 0, 0]
+  const lateralT: Vec3 = [1, 0, 0]
 
   // Ponto incisal alvo, pelo triangulo de Bonwill.
   const half = intercondylarDistance / 2
@@ -155,10 +192,7 @@ export function mountMaxilla(
   const target = (c: { post: number; lat: number; up: number }): Vec3 =>
     add(
       IT,
-      add(
-        add(scale(postT, c.post), scale(lateralT, c.lat * lateralSign)),
-        scale(nT, c.up),
-      ),
+      add(add(scale(postT, c.post), scale(lateralT, c.lat)), scale(nT, c.up)),
     )
 
   const fit = kabsch(

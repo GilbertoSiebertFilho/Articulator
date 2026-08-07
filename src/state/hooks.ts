@@ -24,14 +24,24 @@ export const useMandible = () =>
 export const useMaxilla = () =>
   useStore((s) => s.models.find((m) => m.id === s.maxillaId) ?? null)
 
-/** Ponto incisal mandibular no referencial do articulador. */
+/**
+ * Ponto incisal mandibular no referencial do articulador.
+ *
+ * Exige `mounted`. Sem montagem, a matriz da mandibula ainda e a do espaco cru
+ * do STL, e o ponto incisal cai em qualquer lugar — o articulador entao resolve
+ * poses absurdas (aberturas negativas de 45 graus em repouso) e as apresenta
+ * como leitura valida.
+ */
 export function useCaseGeometry(): CaseGeometry | null {
+  const mounted = useStore((s) => s.mounted)
   const mandible = useMandible()
   const incisal = useStore((s) => s.landmarks.mandibularIncisal)
   return useMemo(
     () =>
-      mandible && incisal ? { incisalPoint: applyMat4(mandible.matrix, incisal) } : null,
-    [mandible, incisal],
+      mounted && mandible && incisal
+        ? { incisalPoint: applyMat4(mandible.matrix, incisal) }
+        : null,
+    [mounted, mandible, incisal],
   )
 }
 

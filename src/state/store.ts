@@ -34,6 +34,7 @@ import {
   DEFAULT_PARAMS,
   REST_MOVEMENT,
   analyzeBiteRecord,
+  biteRecordToArticulatorFrame,
   solvePose,
   suggestParamsFromRecords,
 } from '../core/articulator'
@@ -81,8 +82,19 @@ export interface BiteRecord {
   id: string
   modelId: string
   name: string
-  /** Transformacao no RA, da posicao de referencia para a do registro. */
-  transformRA: Mat4
+  /**
+   * Transformacao no espaco LOCAL do modelo mandibular, da posicao de
+   * referencia para a do registro.
+   *
+   * Guardada em espaco local DE PROPOSITO. A leitura dos parametros condilares
+   * precisa dela no referencial do articulador — T_RA = M ∘ T_local ∘ M⁻¹, com
+   * M sendo a matriz da mandibula —, mas M muda a cada montagem. Guardar o
+   * resultado ja convertido congelaria o registro na montagem que existia no
+   * instante em que ele foi detectado (tipicamente a identidade, porque a
+   * deteccao roda ao carregar os arquivos), e todos os angulos condilares
+   * ficariam presos ao referencial cru do STL, alheios a montagem.
+   */
+  transformLocal: Mat4
   method: 'correspondencia' | 'icp' | 'pontos'
   rmsd: number
   analysis: BiteRecordAnalysis | null
@@ -161,6 +173,16 @@ export const isMultiPointKey = (k: keyof LandmarkSet): k is MultiPointKey =>
 
 export type PickTarget = keyof LandmarkSet | null
 
+/**
+ * Em qual modelo cada ponto foi efetivamente marcado.
+ *
+ * Sem esse vinculo, os pontos sao coordenadas soltas: trocar o papel de um
+ * modelo, ou apaga-lo, deixa as marcacoes antigas validas aos olhos do app, que
+ * entao monta o modelo NOVO usando coordenadas do ANTIGO — dezenas de
+ * milimetros fora do lugar, com log verde de sucesso.
+ */
+export type LandmarkOwners = Partial<Record<keyof LandmarkSet, string>>
+
 const EMPTY_LANDMARKS: LandmarkSet = {
   maxillaryIncisal: null,
   maxillaryMolarRight: null,
@@ -189,6 +211,7 @@ interface AppState {
   mandibleId: string | null
   biteRecords: BiteRecord[]
   landmarks: LandmarkSet
+  landmarkOwners: LandmarkOwners
   pickTarget: PickTarget
 
   mounting: MountingParams
@@ -249,6 +272,7 @@ export const useStore = create<AppState>((set, get) => ({
   mandibleId: null,
   biteRecords: [],
   landmarks: { ...EMPTY_LANDMARKS },
+  landmarkOwners: {},
   pickTarget: null,
 
   mounting: { ...DEFAULT_MOUNTING },
@@ -337,23 +361,58 @@ export const useStore = create<AppState>((set, get) => ({
 
   removeModel: (id) => {
     void geomWorker.release(id)
-    set((s) => ({
-      models: s.models.filter((m) => m.id !== id),
-      maxillaId: s.maxillaId === id ? null : s.maxillaId,
-      mandibleId: s.mandibleId === id ? null : s.mandibleId,
-      biteRecords: s.biteRecords.filter((b) => b.modelId !== id),
-    }))
+    set((s) => {
+      const eraArcada = s.maxillaId === id || s.mandibleId === id
+      return {
+        models: s.models.filter((m) => m.id !== id),
+        maxillaId: s.maxillaId === id ? null : s.maxillaId,
+        mandibleId: s.mandibleId === id ? null : s.mandibleId,
+        biteRecords: s.biteRecords.filter((b) => b.modelId !== id),
+        // Tudo o que foi medido SOBRE este modelo morre com ele: manter o laudo
+        // oclusal de uma arcada que nao existe mais e pior que nao ter laudo.
+        ...dropLandmarksOf(s, id),
+        ...(eraArcada
+          ? { mounted: false, occlusalReport: null, articulation: null, viewMode: 'normal' as ViewMode }
+          : {}),
+      }
+    })
+    if (!get().mandibleId || !get().maxillaId) {
+      get().pushLog(
+        'warn',
+        'Modelo removido: a montagem e o laudo oclusal foram descartados, porque eram ' +
+          'medidos sobre ele.',
+      )
+    }
   },
 
   updateModel: (id, patch) =>
     set((s) => ({ models: s.models.map((m) => (m.id === id ? { ...m, ...patch } : m)) })),
 
   setRole: (id, role) =>
-    set((s) => ({
-      models: s.models.map((m) => (m.id === id ? { ...m, role } : m)),
-      maxillaId: role === 'maxilla' ? id : s.maxillaId === id ? null : s.maxillaId,
-      mandibleId: role === 'mandible' ? id : s.mandibleId === id ? null : s.mandibleId,
-    })),
+    set((s) => {
+      const next = {
+        models: s.models.map((m) => (m.id === id ? { ...m, role } : m)),
+        maxillaId: role === 'maxilla' ? id : s.maxillaId === id ? null : s.maxillaId,
+        mandibleId: role === 'mandible' ? id : s.mandibleId === id ? null : s.mandibleId,
+      }
+      // Os pontos marcados valem para o modelo em que foram marcados. Se o papel
+      // mudou, eles deixam de descrever o que o app acha que descrevem.
+      const invalidados: Partial<Record<keyof LandmarkSet, true>> = {}
+      for (const [key, owner] of Object.entries(s.landmarkOwners)) {
+        const k = key as keyof LandmarkSet
+        const esperado = pickModelIdFor(k, { ...s, ...next } as AppState)
+        if (owner !== esperado) invalidados[k] = true
+      }
+      if (!Object.keys(invalidados).length) return next
+
+      const landmarks = { ...s.landmarks }
+      const owners = { ...s.landmarkOwners }
+      for (const key of Object.keys(invalidados) as Array<keyof LandmarkSet>) {
+        ;(landmarks as Record<string, unknown>)[key] = isMultiPointKey(key) ? [] : null
+        delete owners[key]
+      }
+      return { ...next, landmarks, landmarkOwners: owners, mounted: false }
+    }),
 
   setLandmark: (target, point) => {
     if (!target) return
@@ -361,14 +420,25 @@ export const useStore = create<AppState>((set, get) => ({
       const l = { ...s.landmarks }
       if (isMultiPointKey(target)) l[target] = [...l[target], point]
       else l[target] = point
-      return { landmarks: l }
+      const owner = pickModelIdFor(target, s)
+      return {
+        landmarks: l,
+        landmarkOwners: owner
+          ? { ...s.landmarkOwners, [target]: owner }
+          : s.landmarkOwners,
+      }
     })
   },
 
   clearLandmark: (target) =>
-    set((s) => ({
-      landmarks: { ...s.landmarks, [target]: isMultiPointKey(target) ? [] : null },
-    })),
+    set((s) => {
+      const owners = { ...s.landmarkOwners }
+      delete owners[target]
+      return {
+        landmarks: { ...s.landmarks, [target]: isMultiPointKey(target) ? [] : null },
+        landmarkOwners: owners,
+      }
+    }),
 
   setPickTarget: (t) => set({ pickTarget: t }),
 
@@ -465,16 +535,16 @@ export const useStore = create<AppState>((set, get) => ({
         return
       }
 
-      // r.matrix leva a referencia (local) para o registro (local). Expressa no
-      // RA: T_RA = M ∘ T_local ∘ M⁻¹.
-      const M = reference.matrix
-      const transformRA = mat4Multiply(mat4Multiply(M, r.matrix as Mat4), invertRigid(M))
+      // r.matrix leva a referencia (local) para o registro (local). Fica assim,
+      // em espaco local: a conversao para o referencial do articulador e feita
+      // na hora de analisar, com a matriz de montagem VIGENTE.
+      const transformLocal = r.matrix as Mat4
 
       const record: BiteRecord = {
         id: `b${modelId}`,
         modelId,
         name: model.name,
-        transformRA,
+        transformLocal,
         method: 'correspondencia',
         rmsd: r.rmsd,
         analysis: null,
@@ -483,7 +553,11 @@ export const useStore = create<AppState>((set, get) => ({
         biteRecords: [...st.biteRecords.filter((b) => b.modelId !== modelId), record],
         models: st.models.map((m) =>
           m.id === modelId
-            ? { ...m, role: 'bite' as ModelRole, matrix: mat4Multiply(transformRA, M) }
+            ? {
+                ...m,
+                role: 'bite' as ModelRole,
+                matrix: mat4Multiply(reference.matrix, transformLocal),
+              }
             : m,
         ),
       }))
@@ -849,14 +923,27 @@ export const useStore = create<AppState>((set, get) => ({
     for (const c of candidates) await get().registerBite(c.id)
   },
 
+  /**
+   * Reconverte cada registro para o referencial do articulador com a montagem
+   * VIGENTE e reanalisa. Precisa rodar sempre que a matriz da mandibula muda —
+   * montagem, remontagem, articulacao pela mordida —, senao os angulos
+   * condilares ficam presos a uma montagem antiga.
+   */
   refreshBiteAnalyses: () => {
     const s = get()
     const geom = selectCaseGeometry(s)
-    if (!geom) return
+    const mandible = s.models.find((m) => m.id === s.mandibleId)
+    if (!geom || !mandible) return
+
+    const M = mandible.matrix
     set({
       biteRecords: s.biteRecords.map((b) => ({
         ...b,
-        analysis: analyzeBiteRecord(b.transformRA, s.articulator, geom),
+        analysis: analyzeBiteRecord(
+          biteRecordToArticulatorFrame(b.transformLocal, M),
+          s.articulator,
+          geom,
+        ),
       })),
     })
   },
@@ -868,8 +955,8 @@ export const useStore = create<AppState>((set, get) => ({
 
 /** Geometria do caso (ponto incisal mandibular no RA), se ja disponivel. */
 export function selectCaseGeometry(s: AppState): CaseGeometry | null {
-  const { mandibleId, landmarks, models } = s
-  if (!mandibleId || !landmarks.mandibularIncisal) return null
+  const { mandibleId, landmarks, models, mounted } = s
+  if (!mounted || !mandibleId || !landmarks.mandibularIncisal) return null
   const mandible = models.find((m) => m.id === mandibleId)
   if (!mandible) return null
   return { incisalPoint: applyMat4(mandible.matrix, landmarks.mandibularIncisal) }
@@ -963,8 +1050,26 @@ async function applyBiteAlignment(
       `reative-a na aba Modelos para conferir o encaixe visualmente.`,
   )
   await get().checkArticulation()
+  // A mandibula mudou de lugar: os registros excursivos precisam ser
+  // reconvertidos para o referencial do articulador com a matriz nova.
+  get().refreshBiteAnalyses()
   const diag = get().articulation
   if (diag) pushLog(diag.utilizavel ? 'ok' : 'warn', `${diag.titulo}. ${diag.detalhe}`)
+}
+
+/** Apaga os pontos que foram marcados no modelo `id`. */
+function dropLandmarksOf(s: AppState, id: string): Partial<AppState> {
+  const atingidos = (Object.keys(s.landmarkOwners) as Array<keyof LandmarkSet>).filter(
+    (k) => s.landmarkOwners[k] === id,
+  )
+  if (!atingidos.length) return {}
+  const landmarks = { ...s.landmarks }
+  const owners = { ...s.landmarkOwners }
+  for (const k of atingidos) {
+    ;(landmarks as Record<string, unknown>)[k] = isMultiPointKey(k) ? [] : null
+    delete owners[k]
+  }
+  return { landmarks, landmarkOwners: owners }
 }
 
 function guessRole(name: string, positionCount: number, existing: ModelEntry[]): ModelRole {

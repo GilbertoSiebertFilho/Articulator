@@ -107,16 +107,25 @@ export function BitePanel() {
                           tone={
                             d.role === 'working'
                               ? 'neutral'
-                              : d.sagittalInclinationDeg > 15 && d.sagittalInclinationDeg < 60
-                                ? 'ok'
-                                : 'warn'
+                              : d.retruding
+                                ? 'bad'
+                                : d.sagittalInclinationDeg > 15 && d.sagittalInclinationDeg < 60
+                                  ? 'ok'
+                                  : 'warn'
                           }
                           hint="Inclinacao da trajetoria condilar abaixo do plano horizontal de referencia."
                         />
                         <Stat
                           label={d.role === 'orbiting' ? 'Bennett medido' : 'Desvio horizontal'}
                           value={`${d.bennettAngleDeg.toFixed(1)}°`}
-                          tone={d.role === 'orbiting' ? 'ok' : 'neutral'}
+                          tone={
+                            d.role !== 'orbiting'
+                              ? 'neutral'
+                              : d.bennettAngleDeg <= 30
+                                ? 'ok'
+                                : 'bad'
+                          }
+                          hint="Faixa possivel do angulo de Bennett: 0° a 30°."
                         />
                         <Stat
                           label="Desvio lateral"

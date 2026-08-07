@@ -156,7 +156,7 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'icp': {
-        const r = engine.icp(req.sourceId, req.targetId, req.initial as Mat4, req.options)
+        const r = await engine.icp(req.sourceId, req.targetId, req.initial as Mat4, req.options)
         post({ id: req.id, ok: true, type: 'icp', ...r })
         break
       }
@@ -168,7 +168,7 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'relationship': {
-        const r = engine.relationship(
+        const r = await engine.relationship(
           req.sourceId,
           req.targetId,
           req.sourceMatrix as Mat4,
@@ -181,7 +181,7 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'refineRegistration': {
-        const r = engine.refineRegistration(
+        const r = await engine.refineRegistration(
           req.sourceId,
           req.targetId,
           req.initial as Mat4,
@@ -192,7 +192,7 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'globalRegister': {
-        const r = engine.globalRegister(
+        const r = await engine.globalRegister(
           req.sourceId,
           req.targetId,
           req.initial as Mat4,
@@ -203,7 +203,7 @@ ctx.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       }
 
       case 'seatOffset': {
-        const r = engine.seatOffset(
+        const r = await engine.seatOffset(
           req.sourceId,
           req.targetId,
           req.sourceMatrix as Mat4,

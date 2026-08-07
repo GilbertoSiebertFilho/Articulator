@@ -13,7 +13,7 @@ de programar as caixas condilares por valores médios de tabela.
 ```
 npm install
 npm run dev       # http://localhost:5173
-npm test          # 52 testes
+npm test          # 64 testes
 npm run build
 ```
 
@@ -266,6 +266,31 @@ npm run artifact     # gera dist-single/artifact.html (~980 KB, tudo embutido)
 
 O worker de geometria é importado com `?worker&inline` e vai embutido no bundle.
 `scripts/make-artifact.mjs` valida que nada no bundle aponta para host externo.
+
+## Verificação
+
+Além dos testes unitários, o bundle publicado passou por uma verificação
+multi-agente conduzindo o app num navegador real (fluxo clínico, matemática dos
+registros, fallback sem worker, layout em 6 resoluções, interação 3D, contraste),
+com cada achado submetido a um verificador cético antes de ser aceito. Os três
+defeitos críticos que ela encontrou estão corrigidos e cobertos por teste:
+
+- **A montagem espelhava o modelo.** A base local do modelo era canhota e a do
+  articulador destra, então a correspondência pedida ao Kabsch era uma
+  *reflexão* — e como o método de Horn só devolve rotação própria, ele a
+  absorvia como um giro de 180°. O modelo saía de cabeça para baixo e com
+  direita e esquerda trocadas, **com resíduo praticamente zero**: nenhuma
+  checagem de resíduo pegaria isso. Agora as duas bases são destras por
+  construção, e o sentido superior sai dos rótulos direita/esquerda do usuário —
+  a única informação que resolve a ambiguidade. `mounting.test.ts` verifica a
+  recuperação de uma pose conhecida a partir de 4 poses arbitrárias.
+- **Os parâmetros condilares eram calculados no espaço do STL.** O registro de
+  mordida era convertido para o referencial do articulador *uma vez*, no
+  instante da detecção — quando ainda não havia montagem. Duas montagens
+  diferentes produziam leituras byte a byte idênticas. Agora o registro é
+  guardado em espaço local e reconvertido a cada montagem.
+- **O fallback sem worker congelava a aba** por até 35 s. O ICP agora roda em
+  lotes que devolvem o controle ao event loop: maior bloqueio medido, 341 ms.
 
 ## Limitações
 

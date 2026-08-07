@@ -3,13 +3,23 @@ import {
   DEFAULT_PARAMS,
   type CaseGeometry,
   analyzeBiteRecord,
+  biteRecordToArticulatorFrame,
   condyleDisplacement,
   condylePositions,
   solvePose,
   suggestParamsFromRecords,
   traceIncisalPath,
 } from './articulator'
-import { applyMat4, composeRT, deg, kabsch, rad, rotationAroundAxis, type Vec3 } from './linalg'
+import {
+  applyMat4,
+  composeRT,
+  deg,
+  IDENTITY4,
+  kabsch,
+  rad,
+  rotationAroundAxis,
+  type Vec3,
+} from './linalg'
 
 /** Ponto incisal tipico: ~100 mm anterior e ~45 mm inferior ao eixo. */
 const GEOM: CaseGeometry = { incisalPoint: [0, 100, -45] }
@@ -389,5 +399,73 @@ describe('classificacao dos registros pelo desvio lateral', () => {
   it('reconhece retrusiva', () => {
     const a = build([0, -0.8, 0.1], [0, -0.8, 0.1])
     expect(a.classification).toContain('Retrusiva')
+  })
+})
+
+describe('registro de mordida no referencial do articulador', () => {
+  // O registro chega em espaco LOCAL do STL. Se ele nao for reconvertido com a
+  // matriz de montagem VIGENTE, os angulos condilares ficam presos ao
+  // referencial cru do scanner e a montagem deixa de ter qualquer efeito sobre
+  // eles — sem que nada no app denuncie.
+  const geom: CaseGeometry = { incisalPoint: [0, 100, -45] }
+  const p = clone()
+
+  /** Translacao pura ao longo do eixo Y LOCAL do modelo. */
+  const localRecord = composeRT([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0, 6, 0])
+
+  it('a mesma conta em espaco local e no RA sao a identidade quando nao ha montagem', () => {
+    const ra = biteRecordToArticulatorFrame(localRecord, IDENTITY4())
+    for (let i = 0; i < 16; i++) expect(ra[i]).toBeCloseTo(localRecord[i], 9)
+  })
+
+  it('a montagem MUDA as leituras condilares', () => {
+    // Montagem que gira o modelo 90 graus: o que era avanco no eixo local
+    // passa a ser deslocamento lateral no articulador.
+    const montagem = composeRT(rotationAroundAxis([0, 0, 1], Math.PI / 2), [3, -7, 11])
+
+    const semMontagem = analyzeBiteRecord(
+      biteRecordToArticulatorFrame(localRecord, IDENTITY4()),
+      p,
+      geom,
+    )
+    const comMontagem = analyzeBiteRecord(
+      biteRecordToArticulatorFrame(localRecord, montagem),
+      p,
+      geom,
+    )
+
+    // Sem montagem: os condilos avancam (protrusiva pura no eixo Y do RA).
+    expect(semMontagem.classification).toContain('Protrusiva')
+    expect(semMontagem.right.displacement[1]).toBeCloseTo(6, 6)
+
+    // Com a montagem girada: o mesmo registro vira deslocamento lateral.
+    expect(comMontagem.right.displacement[0]).toBeCloseTo(-6, 6)
+    expect(comMontagem.right.displacement[1]).toBeCloseTo(0, 6)
+    expect(comMontagem.classification).not.toEqual(semMontagem.classification)
+  })
+
+  it('a translacao da montagem nao afeta a leitura: so a rotacao importa', () => {
+    // Conjugacao M ∘ T ∘ M⁻¹ com T de translacao pura: o resultado depende
+    // apenas da parte rotacional de M. Uma montagem que so translada nao pode
+    // mudar os angulos condilares.
+    const soTranslacao = composeRT([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [42, -18, 7])
+    const a = analyzeBiteRecord(biteRecordToArticulatorFrame(localRecord, IDENTITY4()), p, geom)
+    const b = analyzeBiteRecord(biteRecordToArticulatorFrame(localRecord, soTranslacao), p, geom)
+    expect(b.right.sagittalInclinationDeg).toBeCloseTo(a.right.sagittalInclinationDeg, 9)
+    expect(b.right.travel).toBeCloseTo(a.right.travel, 9)
+  })
+
+  it('preserva o percurso condilar sob mudanca de referencial', () => {
+    // Conjugacao por transformacao rigida preserva comprimentos: o percurso
+    // medido nao pode depender de onde o caso foi montado.
+    const montagem = composeRT(rotationAroundAxis([0.4, -0.7, 0.6], 1.9), [-30, 55, 12])
+    const a = analyzeBiteRecord(biteRecordToArticulatorFrame(localRecord, IDENTITY4()), p, geom)
+    const b = analyzeBiteRecord(biteRecordToArticulatorFrame(localRecord, montagem), p, geom)
+    expect(b.right.travel).toBeCloseTo(a.right.travel, 6)
+
+    // O angulo sai de um `acos` perto de 1, onde a derivada explode: um erro de
+    // 1e-16 no traco vira ~1e-6 grau. O limite abaixo e milhoes de vezes menor
+    // que qualquer coisa clinicamente perceptivel.
+    expect(Math.abs(b.rotationDeg - a.rotationDeg)).toBeLessThan(1e-4)
   })
 })

@@ -43,6 +43,8 @@ import {
   cross,
   deg,
   dot,
+  invertRigid,
+  mat4Multiply,
   matMul3,
   midpoint,
   norm,
@@ -495,6 +497,17 @@ export interface DerivedCondylarParams {
   bennettAngleDeg: number
   /** Componente latero-medial pura, mm (positivo = para fora). */
   lateralShift: number
+  /**
+   * Verdadeiro quando o condilo RECUA em vez de avancar.
+   *
+   * A inclinacao e o angulo de Bennett saem de `atan2` sobre magnitudes, que
+   * apagam o sinal: um condilo que anda para tras produz exatamente os mesmos
+   * angulos de um que anda para frente. Mas um condilo orbitante nao recua —
+   * fisiologicamente ele desliza pela vertente da eminencia, para frente e para
+   * baixo. Recuo e a assinatura de montagem ou registro errado, e precisa ser
+   * visto como tal em vez de virar uma ICS de aparencia normal.
+   */
+  retruding: boolean
 }
 
 export interface BiteRecordAnalysis {
@@ -510,6 +523,24 @@ export interface BiteRecordAnalysis {
   incisalDisplacement: Vec3
   /** Classificacao do movimento registrado. */
   classification: string
+}
+
+/**
+ * Converte a transformacao de um registro de mordida do espaco LOCAL do modelo
+ * mandibular para o referencial do articulador.
+ *
+ *   T_RA = M ∘ T_local ∘ M⁻¹
+ *
+ * `M` e a matriz de montagem VIGENTE da mandibula. Guardar o resultado desta
+ * conta em vez de refaze-la a cada montagem congelaria o registro no
+ * referencial cru do STL — e todos os angulos condilares derivados dele
+ * deixariam de responder a montagem.
+ */
+export function biteRecordToArticulatorFrame(transformLocal: Mat4, mandibleMatrix: Mat4): Mat4 {
+  return mat4Multiply(
+    mat4Multiply(mandibleMatrix, transformLocal),
+    invertRigid(mandibleMatrix),
+  )
 }
 
 /**
@@ -550,6 +581,7 @@ export function analyzeBiteRecord(
       sagittalInclinationDeg: horizontal > 1e-6 ? deg(Math.atan2(-d[2], horizontal)) : 0,
       bennettAngleDeg: horizontal > 1e-6 ? deg(Math.atan2(Math.abs(d[0]), Math.abs(d[1]))) : 0,
       lateralShift: d[0] * outward,
+      retruding: d[1] < -0.2,
     }
   }
 
@@ -694,13 +726,28 @@ export function suggestParamsFromRecords(
     for (const side of ['right', 'left'] as const) {
       const d = a[side]
       if (d.role === 'orbiting' && d.travel >= 0.5) {
+        // Condilo orbitante que RECUA nao existe: ele desliza pela vertente da
+        // eminencia, para frente e para baixo. Os angulos calculados a partir
+        // de um percurso retrusivo tem aparencia normal mas nao significam
+        // nada, entao sao recusados na origem.
+        if (d.retruding) {
+          rejected.push(
+            `Condilo ${sideName(side)}: o condilo dito orbitante RECUA ` +
+              `${(-d.displacement[1]).toFixed(2)} mm em vez de avancar. Isso nao acontece em ` +
+              `boca — indica montagem ou registro errado. Nenhum valor foi aplicado deste lado.`,
+          )
+          continue
+        }
         const ctx = `percurso de ${d.travel.toFixed(2)} mm no condilo orbitante`
-        const okIcs = apply(side, 'sagittalInclination', d.sagittalInclinationDeg, 'ICS', ctx)
-        const okBen = apply(side, 'bennettAngle', d.bennettAngleDeg, 'angulo de Bennett', ctx)
-        if (okIcs && okBen) {
+        if (apply(side, 'sagittalInclination', d.sagittalInclinationDeg, 'ICS', ctx)) {
           notes.push(
-            `Condilo ${sideName(side)}: ICS ${d.sagittalInclinationDeg.toFixed(1)}°, ` +
-              `Bennett ${d.bennettAngleDeg.toFixed(1)}° (percurso ${d.travel.toFixed(2)} mm).`,
+            `Condilo ${sideName(side)}: ICS ${d.sagittalInclinationDeg.toFixed(1)}° ` +
+              `(percurso ${d.travel.toFixed(2)} mm).`,
+          )
+        }
+        if (apply(side, 'bennettAngle', d.bennettAngleDeg, 'angulo de Bennett', ctx)) {
+          notes.push(
+            `Condilo ${sideName(side)}: Bennett ${d.bennettAngleDeg.toFixed(1)}°.`,
           )
         }
       }

@@ -174,8 +174,10 @@ export function MountingPanel() {
           <Stat
             label="Angulo de Balkwill implicito"
             value={`${balkwillAngle(mounting).toFixed(1)}°`}
-            tone={Math.abs(balkwillAngle(mounting) - 26) < 8 ? 'ok' : 'warn'}
-            hint="Entre o plano de Bonwill e o plano oclusal. Referencia: 26°."
+            tone={
+              balkwillAngle(mounting) >= 8 && balkwillAngle(mounting) <= 34 ? 'ok' : 'warn'
+            }
+            hint="Diferenca entre a inclinacao do plano de Bonwill e a do plano oclusal. Os 26° de tabela sao medidos contra outra referencia, entao aqui a faixa util e mais larga: 8° a 34°."
           />
           <Stat label="Distancia intercondilar" value={`${icd.toFixed(0)} mm`} />
         </div>

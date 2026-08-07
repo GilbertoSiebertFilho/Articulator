@@ -233,8 +233,7 @@ class GeomClient {
         converged: boolean
       }>({ type: 'icp', sourceId, targetId, initial, options })
     }
-    await GeomClient.yieldToUi()
-    return this.engine!.icp(sourceId, targetId, initial, options)
+    return this.engine!.icp(sourceId, targetId, initial, options, GeomClient.yieldToUi)
   }
 
   /** Deslocamento vertical que leva a fonte ao primeiro contato com o alvo. */
@@ -257,7 +256,6 @@ class GeomClient {
         maxTravel,
       })
     }
-    await GeomClient.yieldToUi()
     return this.engine!.seatOffset(
       sourceId,
       targetId,
@@ -265,6 +263,7 @@ class GeomClient {
       targetMatrix,
       sampleSize,
       maxTravel,
+      GeomClient.yieldToUi,
     )
   }
 
@@ -288,7 +287,6 @@ class GeomClient {
         maxDistance,
       })
     }
-    await GeomClient.yieldToUi()
     return this.engine!.relationship(
       sourceId,
       targetId,
@@ -296,6 +294,7 @@ class GeomClient {
       targetMatrix,
       sampleSize,
       maxDistance,
+      GeomClient.yieldToUi,
     )
   }
 
@@ -315,8 +314,13 @@ class GeomClient {
         inlierDistance,
       })
     }
-    await GeomClient.yieldToUi()
-    return this.engine!.refineRegistration(sourceId, targetId, initial, inlierDistance)
+    return this.engine!.refineRegistration(
+      sourceId,
+      targetId,
+      initial,
+      inlierDistance,
+      GeomClient.yieldToUi,
+    )
   }
 
   /** Registro global multi-hipotese: nao depende de alinhamento inicial bom. */
@@ -335,8 +339,7 @@ class GeomClient {
         options,
       })
     }
-    await GeomClient.yieldToUi()
-    return this.engine!.globalRegister(sourceId, targetId, initial, options)
+    return this.engine!.globalRegister(sourceId, targetId, initial, options, GeomClient.yieldToUi)
   }
 
   async correspondence(aId: string, bId: string, tolerance?: number) {

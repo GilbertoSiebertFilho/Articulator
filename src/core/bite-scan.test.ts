@@ -172,7 +172,7 @@ describe.skipIf(!available)('registro pela varredura de mordida', () => {
     expect(tris).toBeLessThan((upper.length + lower.length) / 9 / 2)
   })
 
-  it('a busca automatica NAO da conta de sobreposicao parcial', () => {
+  it('a busca automatica NAO da conta de sobreposicao parcial', async () => {
     // Comportamento medido, nao suposto — e o motivo de o caminho por pontos
     // homologos existir.
     //
@@ -181,7 +181,7 @@ describe.skipIf(!available)('registro pela varredura de mordida', () => {
     // da identidade, fica muito abaixo disso. O ICP tem bacia de atracao
     // pequena quando as malhas se cobrem so em parte: mesmo com a rotacao
     // certa, um erro de translacao de 10 mm ja o faz assentar num minimo local.
-    const auto = engine.globalRegister('bite', 'upper', IDENTITY4())
+    const auto = await engine.globalRegister('bite', 'upper', IDENTITY4())
     const truth = engine.scoreFit('bite', 'upper', invertRigid(F), 0.6)
 
     expect(truth.inlierFraction).toBeGreaterThan(0.6) // a resposta certa existe
@@ -192,7 +192,7 @@ describe.skipIf(!available)('registro pela varredura de mordida', () => {
     expect(judgeBiteFit('Maxila', auto.inlierFraction, auto.rmsd).nivel).not.toBe('bom')
   })
 
-  it('recupera a oclusao conhecida a partir de pontos homologos', () => {
+  it('recupera a oclusao conhecida a partir de pontos homologos', async () => {
     // Simula a marcacao humana: tres pontos por arcada, com erro de ±0,5 mm.
     const jitter = makeRng(4242)
     const markPairs = (
@@ -232,8 +232,8 @@ describe.skipIf(!available)('registro pela varredura de mordida', () => {
     const seedMax = kabsch(Float64Array.from(pMax.scan.flat()), Float64Array.from(pMax.arch.flat()))
     const seedMan = kabsch(Float64Array.from(pMan.scan.flat()), Float64Array.from(pMan.arch.flat()))
 
-    const toMaxilla = engine.refineRegistration('bite', 'upper', seedMax.matrix)
-    const toMandible = engine.refineRegistration('bite', 'lower', seedMan.matrix)
+    const toMaxilla = await engine.refineRegistration('bite', 'upper', seedMax.matrix)
+    const toMandible = await engine.refineRegistration('bite', 'lower', seedMan.matrix)
 
     // Uma mordida vestibular cobre so uma faixa de cada arcada, entao
     // sobreposicao total nunca acontece — mas precisa ser substancial.
@@ -256,10 +256,10 @@ describe.skipIf(!available)('registro pela varredura de mordida', () => {
     expect(maxPointError).toBeLessThan(2)
   })
 
-  it('a fracao de sobreposicao separa encaixe bom de encaixe ruim', () => {
+  it('a fracao de sobreposicao separa encaixe bom de encaixe ruim', async () => {
     // A mandibula nao e a maxila: registrar uma na outra tem de pontuar
     // claramente pior do que a mordida verdadeira contra a sua propria arcada.
-    const wrong = engine.globalRegister('lower', 'upper', IDENTITY4())
+    const wrong = await engine.globalRegister('lower', 'upper', IDENTITY4())
     const truth = engine.scoreFit('bite', 'upper', invertRigid(F), 0.6)
     expect(wrong.inlierFraction).toBeLessThan(truth.inlierFraction)
   })

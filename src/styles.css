@@ -6,6 +6,9 @@
   --text: #e6eaf2;
   --muted: #8b95ad;
   --accent: #4c8bf5;
+  /* Fundo para texto BRANCO: #4c8bf5 da 3,3:1, abaixo do minimo de 4,5:1.
+     Este tom da 4,9:1 e e usado so onde ha texto por cima. */
+  --accent-strong: #2f6fd0;
   --ok: #28d17c;
   --warn: #f5a623;
   --bad: #ff4d6d;
@@ -72,7 +75,7 @@ body {
   font-size: 12px;
 }
 .view-btn:hover { color: var(--text); border-color: #3a465e; }
-.view-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.view-btn.active { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 
 .status {
   font-size: 11px;
@@ -113,11 +116,13 @@ main {
 .dropzone p { margin: 0 auto; max-width: 420px; color: var(--muted); line-height: 1.55; }
 
 .pick-banner {
+  /* Fica sobre a cena, mas nao pode engolir o clique que ela esta pedindo. */
+  pointer-events: none;
   position: absolute;
   top: 14px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(76, 139, 245, 0.92);
+  background: var(--accent-strong);
   color: #fff;
   padding: 7px 15px;
   border-radius: 999px;
@@ -235,8 +240,8 @@ hr { border: none; border-top: 1px solid var(--line); margin: 2px 0; width: 100%
 }
 .btn:hover:not(:disabled) { border-color: #46536e; background: #212a3a; }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover:not(:disabled) { background: #3d7ae8; }
+.btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+.btn.primary:hover:not(:disabled) { background: #2a63ba; }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
 .btn.ghost:hover:not(:disabled) { color: var(--text); background: var(--panel-2); }
 .btn.danger { border-color: rgba(255, 77, 109, 0.5); color: var(--bad); }
@@ -268,7 +273,18 @@ input[type='range'] {
   height: 3px;
   background: var(--line);
   border-radius: 999px;
-  outline: none;
+}
+
+/* Foco de teclado visivel em tudo que recebe foco. Sem isto nao da para
+   navegar a interface sem mouse: os controles deslizantes simplesmente
+   desapareciam da navegacao por Tab. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+input[type='range']:focus-visible {
+  outline-offset: 6px;
 }
 input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -435,4 +451,37 @@ input[type='range']::-moz-range-thumb {
 
 @media (max-width: 1100px) {
   main { grid-template-columns: 1fr 320px; }
+}
+
+/* Abaixo disto a barra lateral nao cabe ao lado da cena. Antes o conteudo
+   simplesmente transbordava para fora da janela — e como `body` tem
+   `overflow: hidden`, a parte cortada ficava INALCANCAVEL: em 390 px de
+   largura a barra lateral inteira estava fora da tela, sem rolagem possivel.
+   Aqui o layout empilha: cena em cima, painel embaixo. */
+@media (max-width: 900px) {
+  main {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(200px, 38vh) 1fr;
+  }
+  .sidebar {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+  .brand p { display: none; }
+  .views {
+    margin-left: 0;
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .views::-webkit-scrollbar { height: 4px; }
+  .status { margin-left: auto; }
+  .stats { grid-template-columns: 1fr; }
+  .border-grid { grid-template-columns: 1fr; }
 }

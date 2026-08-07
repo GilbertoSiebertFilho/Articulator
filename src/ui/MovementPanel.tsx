@@ -165,6 +165,12 @@ export function MovementPanel() {
               value={pose.condyles.left.map((v) => v.toFixed(1)).join(' / ')}
               hint="Coordenadas X / Y / Z no referencial do articulador (mm)."
             />
+            <Stat
+              label="Desvio intercondilar"
+              value={`${pose.intercondylarError >= 0 ? '+' : ''}${pose.intercondylarError.toFixed(2)} mm`}
+              tone={Math.abs(pose.intercondylarError) > 0.5 ? 'warn' : 'ok'}
+              hint="As posicoes exibidas sao os ALVOS das trajetorias condilares. A mandibula e rigida e nao pode atingir os dois quando eles mudam a distancia intercondilar: o desvio e repartido igualmente entre os lados. Acima de 0,5 mm, revise o desvio lateral de Bennett."
+            />
           </div>
         ) : (
           <Empty>Monte o caso para ver a leitura da posicao.</Empty>

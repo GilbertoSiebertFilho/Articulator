@@ -166,3 +166,28 @@ describe('Kabsch', () => {
       .toThrow(/3 pares/)
   })
 })
+
+describe('rejeicao de arquivos invalidos', () => {
+  it('recusa STL com coordenada NaN em vez de apagar a cena', () => {
+    const p = tetra()
+    p[7] = NaN
+    // O arquivo e estruturalmente valido; so o VALOR e que e invalido.
+    expect(() => parseSTL(writeBinarySTL(p))).toThrow(/Coordenada invalida/)
+  })
+
+  it('recusa STL com coordenada infinita', () => {
+    const p = tetra()
+    p[4] = Infinity
+    expect(() => parseSTL(writeBinarySTL(p))).toThrow(/Coordenada invalida/)
+  })
+
+  it('recusa STL sem nenhum triangulo', () => {
+    expect(() => parseSTL(writeBinarySTL(new Float32Array(0)))).toThrow(/nenhum triangulo/)
+  })
+
+  it('aponta qual triangulo esta corrompido', () => {
+    const p = tetra()
+    p[3 * 9 + 2] = NaN // primeiro vertice do 4o triangulo
+    expect(() => parseSTL(writeBinarySTL(p))).toThrow(/triangulo 4 de 4/)
+  })
+})

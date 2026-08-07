@@ -20,6 +20,7 @@ import { MeshBVH } from 'three-mesh-bvh'
 import {
   icp as runIcp,
   detectExactCorrespondence,
+  DEFAULT_ICP,
   type ClosestPointHit,
   type IcpOptions,
 } from './registration'
@@ -217,14 +218,15 @@ export class GeomEngine {
    * valor negativo — o raio vai para baixo, medindo o quanto e preciso descer
    * para desvencilhar.
    */
-  seatOffset(
+  async seatOffset(
     sourceId: string,
     targetId: string,
     sourceMatrix: Mat4,
     targetMatrix: Mat4,
     sampleSize: number,
     maxTravel: number,
-  ): SeatResult {
+    onChunk?: ChunkCallback,
+  ): Promise<SeatResult> {
     const source = this.require(sourceId)
     const target = this.require(targetId)
     const toTargetLocal = invertRigid(targetMatrix)
@@ -261,6 +263,7 @@ export class GeomEngine {
       hits++
       const travel = near.signed < 0 ? -hit.distance : hit.distance
       if (travel < offset) offset = travel
+      if (onChunk && samples % 1000 === 0) await onChunk(samples, sampleSize)
     }
 
     return { offset: Number.isFinite(offset) ? offset : 0, samples, hits }
@@ -274,14 +277,15 @@ export class GeomEngine {
    * comum, porque exportadores de modelo reapoiam cada arcada em Z = 0 com a
    * face oclusal para cima, para impressao 3D.
    */
-  relationship(
+  async relationship(
     sourceId: string,
     targetId: string,
     sourceMatrix: Mat4,
     targetMatrix: Mat4,
     sampleSize: number,
     maxDistance: number,
-  ): RelationshipStats {
+    onChunk?: ChunkCallback,
+  ): Promise<RelationshipStats> {
     const source = this.require(sourceId)
     const target = this.require(targetId)
     const toTargetLocal = invertRigid(targetMatrix)
@@ -300,9 +304,11 @@ export class GeomEngine {
       const local = applyMat4(toTargetLocal, applyMat4(sourceMatrix, p))
       samples++
       const hit = this.closestSigned(target, local, maxDistance)
-      if (!hit) continue
-      signed.push(hit.signed)
-      if (hit.signed < 0) penetrating++
+      if (hit) {
+        signed.push(hit.signed)
+        if (hit.signed < 0) penetrating++
+      }
+      if (onChunk && samples % 1000 === 0) await onChunk(samples, sampleSize)
     }
 
     signed.sort((a, b) => a - b)
@@ -336,12 +342,13 @@ export class GeomEngine {
    * parcialmente — e uma mordida vestibular cobre so uma faixa de cada arcada —
    * um encaixe minusculo tem residuo minusculo e venceria por RMS.
    */
-  globalRegister(
+  async globalRegister(
     sourceId: string,
     targetId: string,
     initial: Mat4,
     options: GlobalRegisterOptions = {},
-  ): GlobalRegisterResult {
+    onChunk?: ChunkCallback,
+  ): Promise<GlobalRegisterResult> {
     const {
       inlierDistance = 0.6,
       yawSteps = 12,
@@ -395,15 +402,17 @@ export class GeomEngine {
     // entao o centroide dela nao coincide com o de nenhuma das duas: a hipotese
     // nasce dezenas de milimetros fora. Com raio apertado o ICP nao alcanca
     // par nenhum util e todas as hipoteses empatam num encaixe ruim.
-    const triage = hypotheses.map((h, index) => {
-      const m = runIcp(source.positions, closest, h, {
+    const triage: Array<{ index: number; matrix: Mat4; inlierFraction: number; rmsd: number }> = []
+    for (let index = 0; index < hypotheses.length; index++) {
+      const m = runIcp(source.positions, closest, hypotheses[index], {
         maxIterations: 8,
         sampleSize: 500,
         maxCorrespondenceDistance: span * 0.35,
         trimRatio,
       }).matrix
-      return { index, matrix: m, ...score(m, span * 0.08) }
-    })
+      triage.push({ index, matrix: m, ...score(m, span * 0.08) })
+      await onChunk?.(index + 1, hypotheses.length)
+    }
     triage.sort((a, b) => b.inlierFraction - a.inlierFraction || a.rmsd - b.rmsd)
 
     // ---- refino grosso-para-fino nos finalistas ---------------------------
@@ -414,12 +423,7 @@ export class GeomEngine {
       let m = cand.matrix
       let converged = false
       for (const step of schedule) {
-        const r = runIcp(source.positions, closest, m, {
-          maxIterations: step.iters,
-          sampleSize: step.samples,
-          maxCorrespondenceDistance: step.dist,
-          trimRatio,
-        })
+        const r = await this.runBatchedIcp(source.positions, closest, m, step, trimRatio, onChunk)
         m = r.matrix
         converged = r.converged
       }
@@ -460,12 +464,13 @@ export class GeomEngine {
    * confiavel quando as malhas se cobrem parcialmente, situacao em que a busca
    * automatica nao da conta (ver `globalRegister`).
    */
-  refineRegistration(
+  async refineRegistration(
     sourceId: string,
     targetId: string,
     initial: Mat4,
     inlierDistance = 0.6,
-  ): GlobalRegisterResult {
+    onChunk?: ChunkCallback,
+  ): Promise<GlobalRegisterResult> {
     const source = this.require(sourceId)
     const target = this.require(targetId)
     const closest = (p: Vec3, maxD: number) => this.closestSigned(target, p, maxD)
@@ -474,12 +479,7 @@ export class GeomEngine {
     let m = initial
     let converged = false
     for (const step of refineSchedule(span)) {
-      const r = runIcp(source.positions, closest, m, {
-        maxIterations: step.iters,
-        sampleSize: step.samples,
-        maxCorrespondenceDistance: step.dist,
-        trimRatio: 0.55,
-      })
+      const r = await this.runBatchedIcp(source.positions, closest, m, step, 0.55, onChunk)
       m = r.matrix
       converged = r.converged
     }
@@ -532,27 +532,68 @@ export class GeomEngine {
     }
   }
 
-  icp(
+  async icp(
     sourceId: string,
     targetId: string,
     initial: Mat4,
     options?: Partial<IcpOptions>,
-  ): IcpSummary {
+    onChunk?: ChunkCallback,
+  ): Promise<IcpSummary> {
     const source = this.require(sourceId)
     const target = this.require(targetId)
-    const r = runIcp(
+    const closest = (p: Vec3, maxD: number) => this.closestSigned(target, p, maxD)
+    const opt = { ...DEFAULT_ICP, ...options }
+
+    const r = await this.runBatchedIcp(
       source.positions,
-      (p, maxD) => this.closestSigned(target, p, maxD),
+      closest,
       initial,
-      options,
+      {
+        dist: opt.maxCorrespondenceDistance,
+        iters: opt.maxIterations,
+        samples: opt.sampleSize,
+      },
+      opt.trimRatio,
+      onChunk,
     )
-    return {
-      matrix: r.matrix,
-      iterations: r.iterations,
-      rmsd: r.rmsd,
-      pairs: r.pairs,
-      converged: r.converged,
+    return r
+  }
+
+  /**
+   * Roda o ICP em lotes de `ICP_BATCH` iteracoes, cedendo o controle entre
+   * eles. O resultado e identico ao de uma corrida unica — a unica coisa que
+   * muda e a aba deixar de congelar quando o motor roda na thread principal.
+   */
+  private async runBatchedIcp(
+    positions: Float32Array,
+    closest: (p: Vec3, maxD: number) => (ClosestPointHit & { signed: number }) | null,
+    initial: Mat4,
+    step: { dist: number; iters: number; samples: number },
+    trimRatio: number,
+    onChunk?: ChunkCallback,
+  ): Promise<IcpSummary> {
+    let m = initial
+    let iterations = 0
+    let rmsd = Infinity
+    let pairs = 0
+    let converged = false
+
+    for (let done = 0; done < step.iters; done += ICP_BATCH) {
+      const r = runIcp(positions, closest, m, {
+        maxIterations: Math.min(ICP_BATCH, step.iters - done),
+        sampleSize: step.samples,
+        maxCorrespondenceDistance: step.dist,
+        trimRatio,
+      })
+      m = r.matrix
+      iterations += r.iterations
+      rmsd = r.rmsd
+      pairs = r.pairs
+      converged = r.converged
+      await onChunk?.(Math.min(done + ICP_BATCH, step.iters), step.iters)
+      if (converged) break
     }
+    return { matrix: m, iterations, rmsd, pairs, converged }
   }
 
   correspondence(aId: string, bId: string, tolerance?: number): CorrespondenceSummary {
@@ -575,6 +616,16 @@ export class GeomEngine {
 // ---------------------------------------------------------------------------
 // Hipoteses de partida do registro global
 // ---------------------------------------------------------------------------
+
+/**
+ * Numero de iteracoes de ICP entre duas oportunidades de ceder o controle.
+ *
+ * O ICP e iterativo e sem estado alem da matriz, entao da para roda-lo em lotes
+ * e devolver o controle ao event loop entre eles. Sem isso, no modo sem worker
+ * a aba congela por dezenas de segundos — e o proprio indicador de progresso
+ * nasce e morre dentro do bloqueio, sem nunca chegar a ser pintado.
+ */
+const ICP_BATCH = 6
 
 /**
  * Agenda grosso-para-fino do ICP, dimensionada pela escala do caso.
