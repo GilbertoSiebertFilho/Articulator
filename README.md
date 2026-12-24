@@ -23,6 +23,18 @@ lidos e processados no proprio navegador, e nenhum arquivo sai da maquina.
 
 ---
 
+## Instalar no Windows
+
+Baixe ou clone o repositorio e abra `instalar.bat`. Ele cria o icone **Articulador
+Digital** na area de trabalho e no menu Iniciar. Precisa do Chrome ou do Edge; nao
+precisa de Node nem de internet.
+
+`app/index.html` e a versao publicada em 24/12/2026, com a tela de abertura. O
+codigo dessa tela ainda nao esta em `src/`: `npm run artifact` gera a versao
+anterior, sem ela.
+
+---
+
 ## Sistema de coordenadas
 
 Tudo opera no **referencial do articulador (RA)**, em milímetros:
